@@ -1,0 +1,35 @@
+# macOS / Python
+.DS_Store
+__pycache__/
+*.py[cod]
+*.log
+
+# Local environments and credentials
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.lanhu/
+.design-to-android/
+cookie
+*.cookie
+*.pem
+*.key
+*.p12
+*.mobileprovision
+
+# Local Codex settings and generated defaults
+.codex/
+.agents/
+lanhu-android-design-defaults.conf
+design-android-defaults.conf
+
+# Temporary backups and generated exports
+*.backup-*
+*.bak
+lanhu-assets-manifest.json
+artifacts/
+
+# Local WebCodex session handoff notes
+docs/HANDOFF_*.md

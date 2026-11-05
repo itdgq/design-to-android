@@ -1,0 +1,327 @@
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts import design_form as form
+
+
+class DesignFormTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.home = Path(self.temp.name).resolve()
+        self.env = patch.dict(os.environ, {
+            "DESIGN_TO_ANDROID_HOME": str(self.home / "home"),
+            "LANHU_COOKIE_FILE": str(self.home / "legacy-cookie"),
+            "CODEX_HOME": str(self.home / "codex"),
+        })
+        self.env.start()
+        self.root = self.home / "android"
+        self.root.mkdir()
+        self.config = self.home / "codex/config.toml"
+        self.config.parent.mkdir()
+        self.config.write_text('[mcp_servers.lanhu_design]\nenv = { LANHU_ALLOWED_PROJECT_ROOTS = '
+                               + json.dumps(str(self.root)) + ' }\n')
+        os.environ["LANHU_ALLOWED_PROJECT_ROOTS"] = str(self.root)
+        (self.home / "legacy-cookie").write_text("测试占位，不读取内容")
+        form.design_config.register_android_project("android", self.root, set_default=True)
+        self.snapshot = form.design_session.create_session()
+        self.session_file = form.design_config.design_home() / "sessions" / (self.snapshot["session_id"] + ".json")
+        self.original = self.session_file.read_bytes()
+        self.content = {
+            "project_name": "项目 A",
+            "account_id": "legacy-default", "project_id": "android",
+            "01_android_project_root": str(self.root),
+            "02_image_output_path": "/app/src/main/res/drawable-xxhdpi",
+            "03_convert_to_webp": True, "04_webp_quality": "100",
+            "05_design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=test",
+            "08_requirements_url": "https://docs.example.com/requirements",
+            "06_group_name": "分组", "07_board_name": "画板",
+        }
+
+    def tearDown(self):
+        self.env.stop()
+        self.temp.cleanup()
+
+    def test_defaults_and_prepare_have_no_remote_or_task_writes(self):
+        with patch.object(form.bridge, "_open_request", side_effect=AssertionError("不允许远程请求")):
+            _, payload = form.prepare_form(self.snapshot["session_id"])
+        self.assertEqual(payload["accounts"][0]["label"], "旧版默认账号")
+        self.assertTrue(payload["defaults"]["convert_to_webp"])
+        self.assertEqual(payload["defaults"]["webp_quality"], 100)
+        self.assertEqual(self.original, self.session_file.read_bytes())
+        self.assertFalse((self.root / "app").exists())
+
+    def test_submit_confirms_atomically_without_remote_or_output_directory(self):
+        with patch.object(form.bridge, "_open_request", side_effect=AssertionError("不允许远程请求")):
+            result = form.validate_submission(self.content, self.snapshot)
+        self.assertEqual(result["status"], "accepted")
+        self.assertTrue(result["inputs_confirmed"])
+        session = form.design_session.show_session(self.snapshot["session_id"])
+        self.assertEqual(session["stage"], "inputs_confirmed")
+        self.assertEqual(session["board_name"], "画板")
+        self.assertEqual(session["requirements_url"], self.content["08_requirements_url"])
+        self.assertFalse((self.root / "app").exists())
+        self.assertNotIn("image_output_path", json.loads(self.session_file.read_text()))
+
+    def test_preview_does_not_confirm(self):
+        result = form.validate_submission(self.content, self.snapshot, preview=True)
+        self.assertEqual(result["status"], "accepted")
+        self.assertFalse(result["inputs_confirmed"])
+        self.assertEqual(self.original, self.session_file.read_bytes())
+
+    def test_bad_fields_remain_editable_without_saving(self):
+        changes = [
+            ("project_name", ""), ("project_name", "x" * 81),
+            ("05_design_url", "https://figma.com/test"),
+            ("05_design_url", "https://lanhuapp.com/?token=secret"),
+            ("02_image_output_path", "/../outside"),
+            ("04_webp_quality", "101"), ("03_convert_to_webp", "true"),
+            ("06_group_name", ""),
+            ("08_requirements_url", ""),
+            ("08_requirements_url", "http://docs.example.com/version"),
+            ("08_requirements_url", "https://docs.example.com/?token=secret"),
+            ("account_id", "missing"),
+            ("01_android_project_root", str(self.home)),
+        ]
+        for key, value in changes:
+            with self.subTest(field=key):
+                content = {**self.content, key: value}
+                result = form.validate_submission(content, self.snapshot)
+                self.assertEqual(result["status"], "invalid_submission")
+                self.assertTrue(result["errors"])
+                self.assertEqual(self.original, self.session_file.read_bytes())
+        self.assertEqual(form.validate_submission({}, self.snapshot)["status"], "invalid_submission")
+        self.assertEqual(form.validate_submission(None, self.snapshot)["status"], "invalid_submission")
+
+    def test_symlink_path_and_revoked_project_rejected(self):
+        outside = self.home / "outside"
+        outside.mkdir()
+        (self.root / "link").symlink_to(outside)
+        content = {**self.content, "02_image_output_path": "/link/images"}
+        self.assertEqual(form.validate_submission(content, self.snapshot)["status"], "invalid_submission")
+        with patch.dict(os.environ, {"LANHU_ALLOWED_PROJECT_ROOTS": ""}):
+            self.assertEqual(form.validate_submission(self.content, self.snapshot)["status"], "invalid_submission")
+        self.assertEqual(self.original, self.session_file.read_bytes())
+
+    def test_changed_or_closed_session_is_not_overwritten(self):
+        form.design_session.update_session(self.snapshot["session_id"], {"webp_quality": 80})
+        result = form.validate_submission(self.content, self.snapshot)
+        self.assertEqual(result["status"], "invalid_submission")
+        self.assertEqual(form.design_session.show_session(self.snapshot["session_id"])["webp_quality"], 80)
+        form.design_session.close_session(self.snapshot["session_id"], "cancelled")
+        self.assertEqual(form.validate_submission(self.content, self.snapshot)["status"], "invalid_submission")
+
+    def test_cancel_decline_timeout_and_launch_error_do_not_confirm(self):
+        for status in ["cancelled", "declined", "timeout", "unavailable"]:
+            with self.subTest(status=status), patch.object(form, "run_window", return_value={"status": status}):
+                result = form.collect_task_inputs(self.snapshot["session_id"])
+                self.assertEqual(result["status"], status)
+                self.assertEqual(self.original, self.session_file.read_bytes())
+        with patch.object(form, "run_window", side_effect=OSError("不允许启动")):
+            self.assertEqual(form.collect_task_inputs(self.snapshot["session_id"])["status"], "unavailable")
+
+    def test_allowlist_read_is_scoped_and_supports_env_table(self):
+        self.assertEqual(form.configured_allowlist(), str(self.root))
+        self.config.write_text('[mcp_servers.other]\nenv = { LANHU_ALLOWED_PROJECT_ROOTS = "/wrong" }\n'
+                               '[mcp_servers.lanhu_design.env]\nLANHU_ALLOWED_PROJECT_ROOTS = '
+                               + json.dumps(str(self.root)) + '\n')
+        self.assertEqual(form.configured_allowlist(), str(self.root))
+        self.config.write_text('[mcp_servers.other]\nenv = { LANHU_ALLOWED_PROJECT_ROOTS = "/wrong" }\n')
+        with self.assertRaises(ValueError):
+            form.configured_allowlist()
+
+    def test_optional_page_selects_whole_group_and_is_remembered(self):
+        content = {**self.content, "07_board_name": "", "02_image_output_path": "/assets/custom"}
+        result = form.validate_submission(content, self.snapshot)
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(result["scope"], "group")
+        self.assertEqual(result["board_name"], "")
+        self.assertEqual(result["save_dir"], "assets/custom")
+        saved = form.load_preferences()
+        self.assertEqual(saved["image_output_subpath"], "/assets/custom")
+        self.assertEqual(saved["project_root"], str(self.root))
+        self.assertEqual(saved["requirements_url"], self.content["08_requirements_url"])
+        next_task = form.design_session.create_session()
+        _, payload = form.prepare_form(next_task["session_id"])
+        self.assertEqual(payload["defaults"]["group_name"], "分组")
+        self.assertEqual(payload["defaults"]["requirements_url"], self.content["08_requirements_url"])
+        self.assertEqual(payload["defaults"]["board_name"], "")
+        self.assertEqual(payload["defaults"]["image_output_subpath"], "/assets/custom")
+        self.assertFalse((self.root / "assets").exists())
+
+    def test_relative_path_does_not_change_when_root_changes(self):
+        other = self.home / "other"
+        other.mkdir()
+        first, subpath = form.output_path(self.root, "/assets/images")
+        second, same_subpath = form.output_path(other, subpath)
+        self.assertEqual(subpath, same_subpath)
+        self.assertEqual(second, str(other / "assets/images"))
+        self.assertNotEqual(first, second)
+
+    def test_hints_are_not_automatic_input_or_saved_before_submit(self):
+        _, payload = form.prepare_form(self.snapshot["session_id"])
+        self.assertEqual(payload["defaults"]["project_root"], "")
+        self.assertEqual(payload["defaults"]["image_output_subpath"], "")
+        self.assertFalse(form.preferences_path().exists())
+
+    def test_cookie_update_is_local_not_echoed_or_remembered(self):
+        secret = "session=fixture-session; user_token=fixture-token; other=unused"
+        result = form.validate_submission({**self.content, "cookie_input": secret}, self.snapshot)
+        self.assertEqual(result["status"], "accepted")
+        self.assertTrue(result["cookie_updated"])
+        self.assertEqual((self.home / "legacy-cookie").read_text(), "session=fixture-session; user_token=fixture-token")
+        for value in (json.dumps(result), form.preferences_path().read_text(), self.session_file.read_text()):
+            self.assertNotIn("fixture-session", value)
+            self.assertNotIn("fixture-token", value)
+            self.assertNotIn("cookie_input", value)
+
+    def test_bad_cookie_and_preview_never_write_credentials(self):
+        target = self.home / "legacy-cookie"
+        old = target.read_bytes()
+        invalid = form.validate_submission({**self.content, "cookie_input": "unusable-secret"}, self.snapshot)
+        self.assertEqual(invalid["status"], "invalid_submission")
+        self.assertNotIn("unusable-secret", json.dumps(invalid))
+        preview = form.validate_submission({**self.content, "cookie_input": "session=fixture; user_token=fixture"}, self.snapshot, preview=True)
+        self.assertEqual(preview["status"], "accepted")
+        self.assertFalse(preview["cookie_updated"])
+        self.assertEqual(target.read_bytes(), old)
+        self.assertEqual(self.session_file.read_bytes(), self.original)
+
+    def test_cookie_save_failure_prevents_confirmation(self):
+        with patch.object(form.import_cookie, "save_existing_account_cookie", side_effect=OSError("写入失败")):
+            result = form.validate_submission({**self.content, "cookie_input": "session=fixture; user_token=fixture"}, self.snapshot)
+        self.assertEqual(result["status"], "invalid_submission")
+        self.assertEqual(self.session_file.read_bytes(), self.original)
+
+    def pipe_helper(self, body):
+        path = self.home / "fake-window"
+        path.write_text("#!/usr/bin/python3\nimport sys,json,time\nconfig=json.loads(input())\n"
+                        "print(json.dumps({'action':'ready'}),flush=True)\n" + body)
+        path.chmod(0o700)
+        return path
+
+    def test_pipe_waits_then_rejects_and_accepts_in_same_execution(self):
+        helper = self.pipe_helper(
+            "print(json.dumps({'action':'submit','content':{}}),flush=True)\n"
+            "assert json.loads(input())['status']=='invalid_submission'\n"
+            "print(json.dumps({'action':'submit','content':config['content']}),flush=True)\n"
+            "assert json.loads(input())['status']=='accepted'\n")
+        with patch.object(form, "build_helper", return_value=helper), patch.object(form.sys, "platform", "darwin"):
+            result = form.run_window({"content": self.content},
+                                     lambda value: form.validate_submission(value, self.snapshot), timeout=5)
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(form.design_session.show_session(self.snapshot["session_id"])["stage"], "inputs_confirmed")
+
+    def test_pipe_cancel_and_timeout_stop_without_confirmation(self):
+        for body, status, timeout in [
+            ("print(json.dumps({'action':'cancel'}),flush=True)\n", "cancelled", 5),
+            ("time.sleep(5)\n", "timeout", 0.1),
+        ]:
+            with self.subTest(status=status):
+                helper = self.pipe_helper(body)
+                with patch.object(form, "build_helper", return_value=helper), patch.object(form.sys, "platform", "darwin"):
+                    result = form.run_window({}, lambda value: self.fail("未提交不能校验"), timeout=timeout)
+                self.assertEqual(result["status"], status)
+                self.assertEqual(self.session_file.read_bytes(), self.original)
+
+    def test_quality_zero_and_disabled_webp_selection_are_remembered(self):
+        content = {**self.content, "03_convert_to_webp": False, "04_webp_quality": 0}
+        result = form.validate_submission(content, self.snapshot)
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(result["webp_quality"], 0)
+        next_task = form.design_session.create_session()
+        _, payload = form.prepare_form(next_task["session_id"])
+        self.assertEqual(payload["defaults"]["webp_quality"], 0)
+        self.assertFalse(payload["defaults"]["convert_to_webp"])
+        self.assertEqual(form.bridge._validate_webp_options({"convert_to_webp": True, "webp_quality": 0}), (True, 0))
+
+    def test_cookie_label_state_uses_local_presence_without_reading_cookie(self):
+        _, payload = form.prepare_form(self.snapshot["session_id"])
+        self.assertFalse(payload["cookie_required"])
+        cookie_file = form.design_config.register_lanhu_account("missing_cookie", "蓝湖账号")
+        form.design_session.update_session(self.snapshot["session_id"], {"account_id": "missing_cookie", "group_name": "分组"})
+        _, payload = form.prepare_form(self.snapshot["session_id"])
+        self.assertTrue(payload["cookie_required"])
+        self.assertFalse(cookie_file.exists())
+
+    def test_first_use_only_creates_credentials_after_valid_confirmation(self):
+        (self.home / "legacy-cookie").unlink()
+        first = form.design_session.create_session()
+        snapshot, payload = form.prepare_form(first["session_id"])
+        self.assertTrue(payload["cookie_required"])
+        self.assertEqual(payload["defaults"]["account_id"], "default")
+        self.assertEqual(form.design_config.load_lanhu_accounts(), [])
+        content = {**self.content, "account_id": "default"}
+        self.assertEqual(form.validate_submission(content, snapshot)["status"], "invalid_submission")
+        content["cookie_input"] = "session=fixture-first; user_token=fixture-first"
+        preview = form.validate_submission(content, snapshot, preview=True)
+        self.assertEqual(preview["status"], "accepted")
+        self.assertEqual(form.design_config.load_lanhu_accounts(), [])
+        result = form.validate_submission(content, snapshot)
+        self.assertEqual(result["status"], "accepted")
+        self.assertTrue(result["cookie_updated"])
+        _, reopened = form.prepare_form(first["session_id"])
+        self.assertFalse(reopened["cookie_required"])
+        self.assertNotIn("fixture-first", json.dumps(reopened))
+
+    def test_project_profiles_keep_all_fields_separate(self):
+        a = {**self.content, "project_name": "河马畅听", "06_group_name": "河马分组", "04_webp_quality": 0}
+        self.assertEqual(form.validate_submission(a, self.snapshot)["status"], "accepted")
+        other_root = self.home / "android-b"
+        other_root.mkdir()
+        form.design_config.register_android_project("android_b", other_root)
+        os.environ["LANHU_ALLOWED_PROJECT_ROOTS"] = os.pathsep.join((str(self.root), str(other_root)))
+        next_task = form.design_session.create_session()
+        b = {**self.content, "project_name": "鲸鱼畅听", "01_android_project_root": str(other_root),
+             "02_image_output_path": "/assets/b", "05_design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=b",
+             "08_requirements_url": "https://docs.example.com/requirements",
+             "08_requirements_url": "https://docs.example.com/project-b", "06_group_name": "鲸鱼分组", "07_board_name": "", "03_convert_to_webp": False, "04_webp_quality": 37}
+        self.assertEqual(form.validate_submission(b, next_task)["status"], "accepted")
+        fresh = form.design_session.create_session()
+        _, payload = form.prepare_form(fresh["session_id"])
+        options = {x["id"]: x["values"] for x in payload["projects"]}
+        self.assertEqual(options["android"]["project_name"], "河马畅听")
+        self.assertEqual(options["android"]["group_name"], "河马分组")
+        self.assertEqual(options["android"]["webp_quality"], 0)
+        self.assertEqual(options["android_b"]["project_root"], str(other_root))
+        self.assertEqual(options["android_b"]["image_output_subpath"], "/assets/b")
+        self.assertEqual(options["android_b"]["design_url"], b["05_design_url"])
+        self.assertEqual(options["android_b"]["group_name"], "鲸鱼分组")
+        self.assertEqual(options["android_b"]["requirements_url"], "https://docs.example.com/project-b")
+        self.assertEqual(options["android"]["requirements_url"], self.content["08_requirements_url"])
+        self.assertEqual(options["android_b"]["board_name"], "")
+        self.assertFalse(options["android_b"]["convert_to_webp"])
+        self.assertEqual(options["android_b"]["webp_quality"], 37)
+        # 恢复已有任务时，不能被另一个项目最后保存的值覆盖。
+        _, resumed_a = form.prepare_form(self.snapshot["session_id"])
+        self.assertEqual(resumed_a["defaults"]["project_name"], "河马畅听")
+        self.assertEqual(resumed_a["defaults"]["group_name"], "河马分组")
+        self.assertEqual(resumed_a["defaults"]["requirements_url"], self.content["08_requirements_url"])
+
+    def test_manual_project_name_and_field_edits_are_saved_without_renaming_registry(self):
+        result = form.validate_submission({**self.content, "project_name": "手动改名", "06_group_name": "手动改组"}, self.snapshot)
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(result["project_name"], "手动改名")
+        self.assertEqual(form.design_config.load_android_projects()[0]["project_id"], "android")
+        profile = form.load_project_profiles()["android"]
+        self.assertEqual(profile["project_name"], "手动改名")
+        self.assertEqual(profile["group_name"], "手动改组")
+
+    def test_legacy_preferences_are_project_options_without_migration_writes(self):
+        legacy = {"project_id": "android", "project_root": str(self.root), "design_url": self.content["05_design_url"],
+        "requirements_url": "https://docs.example.com/requirements",
+                  "group_name": "旧版分组", "board_name": "旧版页面", "convert_to_webp": True, "webp_quality": 82,
+                  "image_output_subpath": "/legacy", "account_id": "legacy-default"}
+        form.design_config._write_json(form.preferences_path(), legacy)
+        before = form.preferences_path().read_bytes()
+        _, payload = form.prepare_form(self.snapshot["session_id"])
+        self.assertEqual(payload["projects"][0]["values"]["group_name"], "旧版分组")
+        self.assertEqual(payload["projects"][0]["values"]["image_output_subpath"], "/legacy")
+        self.assertEqual(form.preferences_path().read_bytes(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

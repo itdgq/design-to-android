@@ -1,0 +1,7 @@
+interface:
+  display_name: "Design to Android"
+  short_description: "Implement Android screens from Lanhu design boards"
+  default_prompt: "Use $design to implement an Android screen from a Lanhu design board."
+
+policy:
+  allow_implicit_invocation: false
