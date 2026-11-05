@@ -1,161 +1,153 @@
-# Design to Android — Lanhu-only architecture
+# 蓝湖设计转 Android 架构说明
 
-## 1. Product scope and current support
+## 1. 产品范围与支持状态
 
-Design to Android currently supports Lanhu only. It has one Codex Skill entry, $design, and one local MCP server, lanhu_design. Other design-platform URLs are unsupported and must stop before remote design access or Android-project inspection.
+当前只支持蓝湖，唯一 Codex 技能入口为 `$design`，本机 MCP 服务名称为 `lanhu_design`。其他设计平台的链接不受支持，应在远程访问或 Android 项目检查前停止。
 
-| Component | Current status |
+| 组件 | 状态 |
 |---|---|
-| $design Skill | Implemented; the only supported Skill entry for environment management and design development |
-| Lanhu MCP Bridge | Remote design tools with confirmed-session gates; intake uses the tool-owned macOS window |
-| Multiple Lanhu accounts | Implemented; account_id is selected per tool call |
-| Android project registry | Implemented; aliases, roots, default selection and MCP allowlist |
-| Local task-session manager | Implemented; task-level account/project/input/progress isolation under ~/.design-to-android/sessions |
-| Android implementation workflow | Coordinated by the Skill; not extracted as a standalone executable engine |
-| WebP conversion | Implemented; successful conversion replaces the original, failed conversion retains it |
-| Other design platforms | Unsupported; outside the current Lanhu-only product scope |
+| `$design` 技能 | 已实现；协调环境管理和设计开发 |
+| 蓝湖 MCP 桥接服务 | 已实现；远程调用检查已确认任务，输入由原生窗口收集 |
+| 多蓝湖账号 | 已实现；每次请求明确选择 `account_id` |
+| Android 项目登记 | 已实现；保存别名、根目录、默认选择和 MCP 允许路径 |
+| 本机任务管理 | 已实现；在 `~/.design-to-android/sessions/` 隔离账号、项目、输入和进度 |
+| Android 页面实现 | 由技能协调，不存在独立可执行的页面生成引擎 |
+| WebP 转换 | 已实现；成功替换原图，失败保留标准 PNG |
+| 其他设计平台 | 暂不支持 |
 
-Do not maintain a provider registry, cross-platform normalized schema, or planned adapter for an unsupported design platform. The Skill and Bridge must reject non-Lanhu URLs before reading remote design data.
+不维护未支持平台的适配器注册表、跨平台标准化协议或预留实现。技能和桥接服务均须在访问前拒绝非蓝湖设计链接。
 
-## 2. Architecture
+## 2. 职责分层
 
-~~~~text
+```text
 Codex
 └── $design
-    ├── Environment management
-    │   ├── Diagnose / install / update the managed Skill and MCP
-    │   ├── Manage Lanhu accounts and Android project registrations
-    │   └── Inspect task-session state
-    └── Design development
-        ├── Create or resume an isolated task session
-        ├── Select task-level Lanhu account and Android project
-        ├── Validate Lanhu URL and confirm task inputs including required requirements URL
-        ├── Lanhu MCP (providers/lanhu/bridge.py)
-        ├── Read Lanhu design data and export real assets
-        └── Android implementation and validation
-~~~~
+    ├── 环境管理
+    │   ├── 诊断、安装和更新本工具管理的技能与 MCP
+    │   ├── 管理蓝湖账号与 Android 项目登记
+    │   └── 查看本机任务状态
+    └── 设计开发
+        ├── 创建或恢复独立任务
+        ├── 选择本任务的蓝湖账号和 Android 项目
+        ├── 原生窗口收集并确认设计链接、需求文档和其他输入
+        ├── 蓝湖 MCP 桥接服务
+        ├── 读取设计数据并导出真实素材
+        └── 实现 Android 页面后交付
+```
 
-### 2.1 Skill orchestration
+### 2.1 技能协调层
 
-The $design Skill is responsible for:
+`$design` 负责：
 
-- validating that the supplied design URL belongs to Lanhu;
-- refusing other design platforms clearly before remote access or project inspection;
-- reading the shared Lanhu rules and the complete Lanhu platform rules;
-- listing local Lanhu accounts and selecting one account for the task;
-- listing registered Android projects and selecting one project ID;
-- checking the Lanhu MCP connection and authentication state;
-- opening the tool-owned macOS form, waiting for structured submission and continuing after local validation and atomic task confirmation;
-- creating/resuming an isolated task session and restoring its account/project/input/progress selections;
-- coordinating design-data reads, selected asset export and Android implementation; builds and visual verification require an explicit user request.
+- 校验设计链接属于蓝湖，不支持的平台在远程访问和项目检查前停止。
+- 完整读取通用规则及蓝湖平台规则。
+- 列出本机账号和已登记项目，为当前任务选择各自标识。
+- 检查 MCP 可用性及所选账号认证状态。
+- 打开原生配置窗口并等待提交；本地校验和原子确认成功后自动继续。
+- 创建或恢复独立任务，保留账号、项目、输入及进度。
+- 协调设计数据读取、切图导出和 Android 实现。
 
-The Skill is workflow orchestration, not a credential store or platform API implementation.
+技能不是凭据存储或蓝湖接口实现。默认开发完成即结束；构建、测试、Lint 和设备截图验证仅在用户明确要求时执行。
 
-### 2.2 Lanhu Bridge boundary
+### 2.2 蓝湖桥接服务
 
-The Lanhu adapter lives at providers/lanhu/bridge.py and is registered as the local Codex MCP server lanhu_design.
+实现位于 `providers/lanhu/bridge.py`，注册为本机 `lanhu_design` 服务，负责：
 
-It owns:
+- 本机项目选择和输出路径校验。
+- 账号发现及请求级认证隔离。
+- 蓝湖接口调用和真实平台权限检查。
+- 项目、画板、版本分组及页面发现。
+- 标注分页和图层层级读取。
+- 可导出素材发现，以及稳定的图层与素材对应。
+- 素材下载、标准 PNG 生成和可选 WebP 转换。
 
-- local project selection and output-path validation. The legacy native MCP Elicitation endpoint remains for backward compatibility with older Skill revisions, but the current `$design` workflow must not call it; the blocking tool-owned window is launched by the Skill. Before any remote Lanhu call, the Bridge independently verifies the active confirmed task-session ID and matching account/design URL/project across both MCP and legacy WebCodex transports;
-- local account discovery and authentication;
-- Lanhu API transport and project permissions;
-- source project, board and page discovery;
-- paginated annotations and layer hierarchy;
-- exportable asset discovery and stable layer-to-asset matching;
-- asset download and WebP conversion.
+原生窗口由技能启动。旧版 Elicitation 入口仅用于兼容，当前流程不调用。MCP 与旧版 WebCodex 传输在远程访问前都独立检查活动任务、确认状态及账号、设计链接和项目是否匹配。
 
-The Bridge exports assets only beneath a registered Android project root that is also present in LANHU_ALLOWED_PROJECT_ROOTS. It does not implement Android layouts or write Android source code.
+桥接服务只在已登记且位于 `LANHU_ALLOWED_PROJECT_ROOTS` 中的项目根目录内导出素材，不生成布局或写 Android 源码。
 
-### 2.3 Lanhu design data
+### 2.3 蓝湖数据保真
 
-The Bridge fetches design JSON through the Lanhu project-image API. The response may contain a flat info layer list or a nested artboard tree. Both are parsed as Lanhu response formats; the artboard parser is not a separate design-platform adapter.
+设计接口可能返回平铺 `info` 图层列表或嵌套画板树，两者均按蓝湖格式解析。保留原始图层标识、父子关系、路径、边界、文字样式、填充、边框、圆角、阴影和导出信息。
 
-The Bridge preserves the source layer IDs, parent relationships, layer paths, bounds, typography, fills, borders, radii, shadows, export metadata and other fields it exposes. Source pixel values remain source design pixels; the scale_hint is heuristic and must not be treated as authoritative dp.
+源 px 始终表示源设计像素，`scale_hint` 只是启发式提示，不能当作可靠 dp。桥接服务另外提供按固定参考视口换算一次的 `android_dp`；Android 实现直接使用该结果，不二次缩放。
 
-No cross-provider normalized design contract is maintained while Lanhu is the only supported source. Do not discard useful Lanhu-native fields merely to force them into a generic schema.
+当前只有蓝湖来源，不维护跨来源统一协议，也不为统一字段丢弃有效原始数据。
 
-### 2.4 Android implementation boundary
+### 2.4 Android 实现层
 
-The Android implementation workflow consumes:
+实现层读取蓝湖设计及来源单位、目标仓库的实际架构和开发指南、已选项目及派生素材目录、成功导出的真实素材。
 
-- Lanhu design data and its source units/provenance;
-- the actual selected Android repository and its applicable AGENTS/development guide;
-- the selected registered project ID and its derived resource destination;
-- successfully exported assets.
+只生成需求所需的 XML、Kotlin/Java、尺寸和资源引用，复用目标项目的基类、ViewBinding、图片入口、导航与尺寸工具；不包含蓝湖认证或 HTTP 调用。
 
-It produces only the requested XML, necessary Kotlin/Java, dimensions, drawables and resource references. It reuses the target project's base classes, ViewBinding, image loader, navigation, dimension helpers and existing architecture. It does not contain Lanhu authentication or HTTP calls.
+`android_design_engine` 仅表示职责，不是现成的程序包或 MCP 服务。不得为了符合架构名词虚构该包；仅实际需要时才提取复用代码。
 
-Do not create a fake android_design_engine package merely to match this document. Extract reusable code only when implementation demonstrates a stable need.
+## 3. MCP 工具
 
-## 3. Lanhu MCP tools
+| 工具标识 | 职责 |
+|---|---|
+| `design_collect_task_inputs` | 旧版原生表单入口，仅兼容旧技能；当前流程使用 `scripts/design_form.py` |
+| `lanhu_list_accounts` | 列出账号标识、名称、默认选择和凭据是否存在，不暴露 Cookie |
+| `design_list_android_projects` | 列出已登记项目、根目录和默认选择 |
+| `lanhu_auth_status` | 检查所选账号认证并列出可访问团队，不返回凭据 |
+| `lanhu_inspect_url` | 解析蓝湖链接，读取符合范围的画板 |
+| `lanhu_get_screens` | 核实版本分组、筛选准确页面、固化范围与版本、返回进度 |
+| `lanhu_get_annotations` | 分页读取坐标、尺寸、层级、文字、颜色、边框和阴影 |
+| `lanhu_get_assets` | 列出可导出切图和稳定的图层引用 |
+| `lanhu_export_assets` | 在已登记且已授权的项目中导出指定素材 |
 
-The local lanhu_design server exposes:
+所有远程工具要求当前 `task_session_id` 和所选 `account_id`。任务必须处于活动状态，且已达到 `inputs_confirmed` 或后续阶段；同时核对账号和设计链接，导出时还检查项目。旧版 WebCodex 传输使用当前项目根目录核对。两个本机登记列表工具不要求任务。
 
-1. design_collect_task_inputs — legacy native Codex MCP Elicitation endpoint retained for older Skill revisions. The current `$design` workflow does not call it; the Skill instead runs scripts/design_form.py and continues on a validated confirmation result.
-2. lanhu_list_accounts — list local account IDs, labels, default selection and credential-file presence without exposing Cookie values.
-3. design_list_android_projects — list local registered Android project IDs, roots and default selection.
-4. lanhu_auth_status — verify the selected account and list accessible team information without returning credentials.
-5. lanhu_inspect_url — parse a Lanhu URL and list project boards, including a selected board when the URL contains an image ID.
-6. lanhu_get_screens — resolve verified version-group hierarchy, filter the optional exact board, pin scope and source versions, and return progress without silently expanding scope.
-7. lanhu_get_annotations — read paginated layer coordinates, dimensions, hierarchy, typography, colors, radii, borders and shadows.
-8. lanhu_get_assets — list exportable source slices and stable layer-to-asset references.
-9. lanhu_export_assets — export selected assets beneath a registered and authorized Android project root.
-Every remote Lanhu read/export tool requires the current task_session_id and selected account_id. The Bridge verifies that the session is active and in inputs_confirmed or a later stage, then checks the account and design URL; export additionally checks the selected project (or the current WebCodex project root for the legacy transport). Local registry tools lanhu_list_accounts and design_list_android_projects do not require a task session. The Bridge uses request-scoped account context so concurrent calls do not mutate a process-global active account.
+账号上下文按请求隔离，并发调用不切换进程全局账号。导出使用 `project_id` 解析登记目录，且必须与允许列表匹配；手动填写路径或只有登记信息都不构成完整授权。
 
-The export tool requires project_id, which resolves through the local project registry. The resolved root must also match LANHU_ALLOWED_PROJECT_ROOTS. A manually typed path or registry entry alone is not sufficient authorization.
+每次导出明确传入已确认的 `convert_to_webp` 和 `webp_quality`。先生成并校验 xxhdpi PNG；关闭 WebP 时保留 PNG，转换成功时只保留 WebP，失败时保留 PNG 并报告。动画素材不支持时应拒绝，不静默丢帧。
 
-For every export, pass the confirmed convert_to_webp boolean and webp_quality integer explicitly. Always produce and validate standard xxhdpi PNG first. If WebP conversion is disabled, retain that PNG. If conversion succeeds, replace it with WebP; if conversion fails, retain the PNG and report the failure. Animated sources are rejected rather than silently flattened.
+## 4. 本机账号、项目和任务
 
-## 4. Local account and project configuration
+所有个人数据保存在仓库外：
 
-All user-specific data lives outside the repository under ~/.design-to-android.
-
-~~~~text
+```text
 ~/.design-to-android/
-├── providers/
-│   └── lanhu/
-│       ├── accounts.json
-│       └── accounts/
-│           ├── work/
-│           │   └── cookie
-│           └── client_a/
-│               └── cookie
-├── projects/
-│   └── projects.json
+├── providers/lanhu/
+│   ├── accounts.json
+│   └── accounts/<账号标识>/cookie
+├── projects/projects.json
+├── form-defaults.json
 └── sessions/
-    ├── <task-session-id>.json
+    ├── <任务标识>.json
     └── .lock
-~~~~
+```
 
-Account metadata stores IDs and labels only. Each Cookie is stored in its own account directory with restrictive permissions. The old ~/.lanhu/cookie and LANHU_COOKIE_FILE locations remain readable as legacy-default for migration compatibility.
+账号元数据只保存标识和名称。Cookie 在独立账号目录中使用严格文件权限保存；旧版位置 `~/.lanhu/cookie` 和 `LANHU_COOKIE_FILE` 以 `legacy-default` 兼容读取。
 
-The Android project registry stores project aliases, absolute roots and a default project ID. The MCP allowlist separately authorizes exact roots for asset export. Project registration and write authorization are independent checks.
+项目登记保存别名、绝对根目录和默认选择。MCP 允许列表另行授权精确目录，两项检查互不替代。
 
-The task-session manager stores one non-secret JSON record per independent design task. It records the selected Lanhu account ID, Android project ID, Lanhu URL, requirements URL, group/board names, frozen source scope, per-page evidence, WebP settings and workflow stage. It does not store Cookie/Token values or a second image output path; the destination is resolved from the task root plus its saved image_output_subpath. Successful form inputs are remembered in form-defaults.json, without credentials. A blank page name explicitly scopes the task to the verified group, not the whole project. Session directories use mode 700 and session/lock files use mode 600. Account and project changes are task-local unless the user explicitly asks to change a persistent default.
+每项独立任务保存一份非秘密 JSON：账号、项目、蓝湖链接、需求文档链接、分组和页面、固化范围、逐页进度、文件摘要、WebP 设置和阶段。任务不保存 Cookie、Token 或第二份绝对图片路径；输出由根目录与 `image_output_subpath` 安全拼接。
 
-Neither account IDs nor project aliases are secrets. Credential values, personal paths, account metadata and project registry files must never be committed.
+成功表单输入保存在 `form-defaults.json`，不含凭据。页面名留空表示已核实分组，不代表整个项目。任务目录权限为 700，任务和锁文件权限为 600。账号和项目切换仅影响当前任务，除非用户明确要求修改永久默认值。
 
-## 5. Security and permissions
+账号标识和项目别名本身不是秘密，但凭据、真实个人路径、账号元数据和项目登记文件均不得提交。
 
-- Each developer authenticates to Lanhu on their own machine.
-- Cookie, access tokens, passwords and personal Codex settings never enter the project.
-- Multiple Lanhu accounts are selected per task; never switch a process-global active account during a task.
-- Task-level account and Android project selections are isolated per task session; switching one never changes the other or a persistent default.
-- A Lanhu account does not imply access to every team or board.
-- A registered Android project does not imply permission to write to it; export requires an exact MCP allowlist match.
-- Respect Lanhu roles, seats and export permissions. Never bypass access restrictions.
-- Never write exported assets outside the selected project root.
-- The installer and project manager preserve unrelated Codex MCP entries, environment keys and approval settings.
+## 5. 安全与权限
 
-## 版本范围与增量进度（1.5.0）
+- 每位开发者在自己电脑上认证蓝湖，Cookie、Token、密码和个人 Codex 设置不进入仓库。
+- 账号按任务选择，切换账号不修改项目、其他任务或永久默认值。
+- 蓝湖账号不代表能够访问所有团队和画板；项目登记也不代表获得写入授权。
+- 默认有切图导出权限，不增加询问；实际权限由蓝湖服务验证，被拒绝时说明缺少权限，不绕过角色、席位和访问限制。
+- 导出只能发生在已确认项目目录内，不得越界。
+- 安装和项目管理保留无关 MCP 条目、环境变量和审批设置。
 
-Bridge 将 `/api/project/images` 与网页实际使用的 `/api/project/project_sectors` 关联，保留 sectors 的 id、parent_id、images 和分组路径。按已确认任务筛选唯一分组及可选页面；首次读取固化页面标识和源更新时间/版本，后续变化返回当前与原始范围，未经授权不扩大范围。标注、切图读取及导出均检查该范围。
+## 6. 版本范围与增量进度（1.5.0）
 
-需求文档地址必填，允许任意平台的无凭据 HTTPS 链接，仅在正式确认后由 Codex 读取。旧任务缺少地址时两种传输均阻止远程访问。会话保存逐页状态、源码相对路径、SHA-256 和核验说明，已完成页默认阻止重复导出。
+桥接服务关联 `/api/project/images` 和 `/api/project/project_sectors`，保留分组的 `id`、`parent_id`、`images` 及路径。按已确认任务唯一匹配分组与可选页面；首次固化标识和源更新时间/版本，后续变化同时返回原范围与当前范围，未经授权不扩大。标注、切图和导出均检查该范围。
 
-是否已完成以及跨页导航由 Codex 结合需求、真实源码和调用链核实；Bridge 不按文件名自动判断，也不生成 Android 页面。详细决策与恢复方式见 [版本工作流](../skills/design/references/version-scope.md)。
+需求文档链接必填，支持任意平台的无凭据 HTTPS 链接，仅在正式确认后读取。旧任务缺少该链接时，两种传输均阻止远程访问。进度保存源码相对路径、SHA-256 和说明，已有完成记录默认阻止重复导出。
 
-## 统一 Android 导出（1.5.1）
+页面完成度及跨页导航由 Codex 根据需求、实际源码和调用链判断，桥接服务不凭文件名认定完成，也不生成 Android 页面。见[版本工作流](../skills/design/references/version-scope.md)。
 
-固定的 ANDROID_EXPORT_PROFILE 为 Android 375×812 dp、PNG、xxhdpi、PNG不压缩。Bridge 保留源标注并提供独立 android_dp，按明确的375 dp画板宽度换算。切图先在允许的输出目录内暂存，优先原始 PNG bitmap，其次网页四倍栅格源；按网页3/4比例与Math.round规则渲染3倍PNG，无减色、无PNG压缩，读回核实尺寸后原子发布，已有同名资源不覆盖。可选WebP在此后执行并保留尺寸；失败保留标准PNG。源格式、实际源/目标像素与比例写入导出结果。具体证据和限制见 [统一取图标准](../skills/design/references/android-export.md)。
+## 7. 统一 Android 导出（1.5.1）
+
+固定使用 Android 375×812 dp、PNG、xxhdpi、不压缩不减色。保留源标注，并单独提供按 375 dp 宽度换算一次的 `android_dp`。
+
+素材先在已授权输出目录暂存，优先采用原始 PNG 位图，其次采用网页四倍栅格源；按网页 3/4 比例及 `Math.round` 规则生成三倍 PNG。读回核实格式、透明通道和尺寸后原子发布，不覆盖已有同名资源。
+
+之后按确认参数转换 WebP，并保留尺寸；失败保留标准 PNG。导出结果记录源格式、源/目标实际像素及比例。来源证据和限制见[统一取图标准](../skills/design/references/android-export.md)。

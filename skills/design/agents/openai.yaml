@@ -1,7 +1,7 @@
 interface:
-  display_name: "Design to Android"
-  short_description: "Implement Android screens from Lanhu design boards"
-  default_prompt: "Use $design to implement an Android screen from a Lanhu design board."
+  display_name: "蓝湖设计转 Android"
+  short_description: "根据蓝湖设计稿实现 Android 原生页面"
+  default_prompt: "使用 $design 根据蓝湖设计稿实现 Android 原生页面。"
 
 policy:
   allow_implicit_invocation: false

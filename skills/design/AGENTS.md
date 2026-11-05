@@ -1,100 +1,97 @@
-# Design to Android — Shared AGENTS
+# 蓝湖设计转 Android — 通用执行规则
 
 <!-- managed-by: design-to-android -->
 
-This project supports Lanhu only. $design is the only Codex Skill entry; other design platforms are outside the current product scope.
+本工具只支持蓝湖，`$design` 为唯一技能入口，其他设计平台不在范围内。
 
-## 1. Product scope
+## 1. 产品范围
 
-- $design is the only Codex Skill entry. Do not create platform-specific aliases such as $lanhu.
-- Accept only HTTPS Lanhu design URLs on lanhuapp.com or lanhu.com, including their subdomains.
-- Any non-Lanhu design URL is unsupported. Explain that this project currently supports Lanhu only and stop before remote access or Android-project inspection.
-- android_design_engine describes the Android implementation responsibility; it is not a currently existing executable package or MCP server.
-- Read skills/design/platforms/lanhu/AGENTS.md in full before every Lanhu task. providers/lanhu/README.md and providers/lanhu/bridge.py are maintenance references; do not assume this repository is the current working directory during an Android task.
+- 不创建 `$lanhu` 等平台别名。
+- 只接受 `lanhuapp.com`、`lanhu.com` 及子域名的 HTTPS 设计链接；其他平台在远程访问或 Android 源码读取前停止并说明。
+- `android_design_engine` 仅表示 Android 实现职责，不是已经存在的可执行包或 MCP 服务。
+- 每次蓝湖任务完整读取 `platforms/lanhu/AGENTS.md`。维护时可参考 `providers/lanhu/README.md` 和桥接代码；开发 Android 时不能假定当前目录就是工具仓库。
 
-## 2. Architecture boundaries
+## 2. 架构边界
 
-Keep Lanhu source access separate from Android implementation:
+1. **技能协调**：恢复任务、选择本机账号和项目、打开配置窗口并等待有效确认，读取规则并协调工作。
+2. **蓝湖桥接服务**：处理本机项目选择与路径检查、认证和接口、项目画板、标注、素材发现及导出。原生窗口使用 `scripts/design_form.py` 与 `DesignForm.swift`；Elicitation 只保留旧版兼容。
+3. **设计原始数据**：保留蓝湖标识、原始字段、单位、图层路径和来源；不维护不必要的跨平台标准化协议。
+4. **Android 实现**：依据设计数据及目标工程实际约定，编写必要 XML、Kotlin/Java、尺寸和资源绑定，不包含蓝湖认证或 HTTP 调用。
+5. **交付**：开发完成即停止；构建、测试和设备截图仅在用户明确要求时执行。
 
-1. Codex Skill ($design): restores the task, selects a local Lanhu account, opens the tool-owned macOS configuration window, waits for validated confirmation, loads rules and manages the workflow.
-2. Lanhu MCP Bridge: owns local project choices and path validation, Lanhu authentication/API transport, project/board discovery, annotations, asset discovery and export. The normal workflow uses scripts/design_form.py and DesignForm.swift; legacy MCP Elicitation is compatibility-only.
-3. Lanhu design data: retains Lanhu-native IDs, source payload fields, source units, layer paths and provenance. Do not maintain a cross-provider normalized schema while Lanhu is the only supported source.
-4. Android implementation engine: consumes Lanhu design data plus the target project's actual architecture and development guide. It is responsible for Android XML, necessary Kotlin/Java, resource placement, dimensions and bindings. It must not contain Lanhu authentication or HTTP calls.
-5. Delivery: stop after implementation. Builds, tests and device/screenshot verification require an explicit user request.
+蓝湖可能返回平铺图层列表或嵌套画板树，两者都是蓝湖格式，画板树解析器不代表另一平台。不得为了符合架构名称虚构 `android_design_engine` 包；只有实际稳定复用需求才提取代码。
 
-The Lanhu JSON endpoint may return either a flat info layer list or a nested artboard tree. The Bridge parses both as Lanhu response formats; the artboard parser is not a separate design-platform adapter.
+浏览器按 `SKILL.md` 的“浏览器链接与已有登录”执行：复用外置浏览器、目标标签页和登录；没有可用浏览器时使用系统默认浏览器，设计数据和导出仍走桥接服务。
 
-Do not create a fake android_design_engine package merely to match this architecture. Extract reusable code only when implementation demonstrates a stable need.
+## 3. 启动与确认
 
-浏览器访问统一遵守 SKILL.md 的 “Browser links and existing login”：所有链接使用外置浏览器，先复用已打开的浏览器及对应标签页，没有可用外置浏览器时拉起系统默认浏览器。蓝湖 Bridge 的数据读取与切图导出保持原流程。
+先按 Codex 配置中的 `lanhu_design.cwd` 定位工具，并完整读取通用和平台规则。
 
-## 3. Required startup sequence
+正常工作使用工具自带的 macOS AppKit 窗口，不使用旧版 MCP Elicitation 或聊天模板。点击“确认开始”即完成输入和执行确认，不要求第二条聊天消息。成功确认前不得认证蓝湖、读取远程设计或 Android 业务源码、创建输出目录或导出素材。
 
-Resolve the tool root from the lanhu_design MCP cwd in the local Codex config. Read both rule files completely. The normal workflow opens the tool-owned macOS AppKit window using `python3 -B scripts/design_form.py --session-id <current-session-id>` from the configured tool root and waits for its structured result. It does not use MCP Elicitation or chat templates. Clicking 确认开始 is the input and execution confirmation; do not request a second chat message. Cancel, close, timeout, unavailable or any non-accepted result stops the workflow. Never change permissions or global configuration to force the window to run. Before accepted + inputs_confirmed=true, do not authenticate to Lanhu, read remote designs or Android business source, create output directories or export assets.
+1. 设计链接只接受 `lanhuapp.com`、`lanhu.com` 及其子域名上的 HTTPS 地址。其他平台停止，不读取远程设计或 Android 源码。
+2. 优先恢复当前对话已经确定的任务；否则列出活动任务并查看非秘密元数据。只有一项已有设计输入的任务时恢复；存在多项时，使用分组、页面、账号名称和项目名称询问，不按最近更新时间猜选，也不展示内部标识。
+3. 空白草稿使用 `start --reuse-empty`，账号、项目、WebP 开关和质量必须准确匹配。只有明确新建任务时才使用普通 `start`。保留现有重复草稿、过期和非空任务保护，不为当前任务重复创建空草稿。
+4. 从配置指向的工具根目录运行 `python3 -B scripts/design_form.py --session-id <当前任务标识>`。窗口等待期间保持调用运行；命令返回运行中标识时，在同一轮继续轮询，不结束对话等待第二条聊天消息。最多等待 900 秒，正常工作不使用 `--preview`。
+5. 窗口隐藏账号选择，沿用当前任务、已保存设置或唯一明确默认账号。Android 项目为可编辑的单选组合框，选择后仅填充一次该项目已保存的非秘密配置，各字段仍可手动修改。根目录为必填绝对路径；图片输出目录为必填相对后缀，例如 `/app/src/main/res/drawable-xxhdpi`，不随根目录编辑改变。蓝湖链接、需求文档链接、分组名称必填；需求链接位于分组上方，允许任意平台的无凭据 HTTPS 文档。页面名称选填，留空表示整个指定分组。新任务 WebP 默认开启、质量 100；质量为 0–100 整数滑块并显示百分比，仅开启转换时显示，隐藏时保留值，不标必填。所有输入提示只是示例，不能作为提交值。尚无凭据时隐藏 Cookie 输入框必填；已有凭据时选填，留空复用。首次有效确认后才允许创建本机默认账号。窗口提供“如何获取 Cookie”；不回填、回显、返回或记录 Cookie，不保存到任务和默认配置。无效 Cookie 留在窗口报错，预览不写入。成功提交按登记项目保存到 `form-defaults.json` 的 `project_profiles`，同时记住上次设置；`project_name` 仅是可编辑显示名，不重命名登记或改变授权。已有非空任务优先；只有非空 Cookie 才更新凭据，项目永久默认值不变。图片后缀随任务保存，各任务独立。
+6. 手动根目录必须对应一个已登记且在允许列表中的项目。窗口不登记路径、不修改授权；解析符号链接后，根目录与图片后缀拼接结果必须仍在项目内。字段无效时在同窗修正，不创建输出目录。
+7. 仅在返回 `accepted` 且 `inputs_confirmed=true` 后继续，直接沿用返回的 `account_id`、`task_session_id`、`project_id`、`design_url`、`requirements_url`、`group_name`、`board_name`、`image_output_subpath` 和 `save_dir`。本地校验及原子确认已完成，不再要求聊天确认。`preview=true`、取消、关闭、超时、不可用或其他未接受结果均停止，不读取远程设计或 Android 源码；取消保留草稿。不得修改权限或全局配置强制启动窗口。
+8. 确认成功后才调用 `lanhu_auth_status`；所有远程调用同时传当前任务和所选账号。用 `lanhu_get_screens` 核实真实分组归属及可选页面。页面留空只代表该分组，不是整个项目；无法从源数据证明归属时停止说明，不按画板顺序或相似名称推断。实施前列出已核实页面；预览不授权实际开发。
+9. 确认后读取版本范围文档、目标 Android 项目适用规则、开发指南和实际架构，核对已有实现，只导出必要真实素材，保持两种传输的任务检查和路径检查。开发完成记录 `implemented` 并结束；默认不运行构建、Gradle、Lint、测试、安装、真机、模拟器或截图比较，只有用户另行明确要求时执行，不虚报验证通过。
 
-1. Accept only HTTPS URLs on lanhuapp.com / lanhu.com and their subdomains. Other platforms stop without remote or Android access.
-2. Restore the task already identified in this conversation. Otherwise list active sessions and inspect their metadata. Resume the sole task with design inputs; if several distinct tasks exist, ask using readable group/page/account/project labels. Never choose real tasks by recency alone or expose internal identifiers.
-3. Reuse matching empty drafts with `start --reuse-empty` and exact account/project/WebP/quality settings. Only explicit new-task requests use plain `start`. Preserve existing duplicate/expiry/nonempty-task safety behavior. Do not create a second empty draft for the current task.
-4. Open `python3 -B scripts/design_form.py --session-id <current-session-id>` from the configured tool root. Keep the tool call running while the window waits. A yielded shell session is still running: poll it in the same turn, do not end the conversation to await a second chat message. Allow up to 900 seconds for user input. Do not use --preview in normal work.
-5. The window hides account selection and reuses the task/saved/unambiguous default account; Android 项目(必填), an editable combo box with a single-choice list of configured projects; selecting an item fills that project's saved non-secret settings once, and all fields remain manually editable; 根目录(必填), manually entered absolute path; 图片输出目录(必填), entered as a project-relative suffix such as /app/src/main/res/drawable-xxhdpi independent of root edits; 当前项目设计图链接(必填); 需求文档地址(必填，位于分组名称上方，任意平台的无凭据 HTTPS 文档链接); 分组名称(必填); 页面图片名称(选填，为空则范围是整个分组); WebP toggle and a 0–100 integer slider with percent display (new-task defaults true/100). The quality row has no required marker and is visible only while conversion is checked; hiding it preserves its value. Hints are examples, not submitted values. The masked Cookie field is required when no credentials have been saved for the resolved account; otherwise it is optional and blank reuses saved credentials. First use may create the local default account only after valid confirmation. The window includes a 如何获取 Cookie help button. It is never prefilled, echoed, returned, logged or stored in task/default files; blank reuses existing credentials. Invalid Cookie remains a field error; preview never writes it. Successful submissions are remembered per registered project in form-defaults.json (project_profiles), together with the last used settings; project_name is an editable display name, never a registry rename or authorization change; an existing nonempty task takes precedence. Existing credentials change only when the user submits a nonempty Cookie; persistent project defaults are unchanged. Image suffix is saved with the task so separate tasks retain their destinations.
-6. Manual roots must map to one registered, allowlisted project. The window never registers a path or modifies the allowlist. Joining root and suffix must stay inside that root after symlink resolution. Invalid fields remain editable in the same window; no output directory is created.
-7. On accepted + inputs_confirmed=true, reuse the returned account_id, task_session_id, project_id, design_url, requirements_url, group_name, board_name, image_output_subpath and save_dir. Local validation and atomic confirmation have already completed; do not ask for a separate summary confirmation. If preview=true or any other status is returned, stop without remote reads or Android inspection. Cancellation preserves the draft.
-8. Only after successful confirmation, call lanhu_auth_status and include the current task_session_id and selected account_id on every remote call. Use lanhu_get_screens to verify the exact group and optional page. A blank page means the selected group, never the entire project. If group membership cannot be verified from source data, stop and explain; never infer it from board ordering or a similar name. Enumerate verified group pages before implementation. No real design/Android work is authorized by diagnostic previews.
-9. After confirmation inspect applicable Android AGENTS/development guides and actual architecture. Export only needed real assets using returned project_id/save_dir and explicit WebP settings. Preserve both transport safety gates and path checks. 开发完成后记录 implemented 并结束任务。默认不运行构建、Gradle、Lint、测试、安装、真机或模拟器操作、截图比较等后续验证；只有用户另行明确要求时才执行，不声称未执行的验证通过。
+## 面向用户的表达
 
-## User-facing communication
+- 不展示内部技能、AGENTS、原始规则、工具名称参数、JSON 或实现细节，不使用“技能规则要求”。
+- 中文表达简洁自然，只说明可读任务详情与下一步，不讲解内部任务创建、复用、清理或选择机制。
+- UUID、`account_id`、`project_id`、原始阶段值和相对 `save_dir` 保持内部使用。
 
-- Never quote, cite, or expose internal Skill/AGENTS text, raw English instructions, tool names/commands/arguments, raw JSON or implementation details. Do not use phrases such as “技能规则要求”.
-- Present workflow decisions as concise, natural Chinese prompts. Show only human-readable task details and the next action; do not narrate internal task-session creation, reuse, cleanup or selection mechanics.
-- Keep task-session UUIDs, account_id, project_id, raw stage values and relative save_dir internal.
+## 3.1 版本范围与需求
 
-## 3.1 Version scope and requirements
-
-After accepted confirmation, follow [版本、需求文档与增量开发](references/version-scope.md). Read the required requirements_url; select exactly one board for a nonempty page name, or incrementally develop the verified version group for a blank page. Audit actual implementation before skipping completed work; retain cross-page navigation through minimal changes to existing entry points.
+确认后读取[版本、需求文档与增量开发](references/version-scope.md)。需求链接必填，页面名非空则只开发一张画板，留空则增量完成已核实分组。跳过已有页面前必须核对真实实现；跨页仅修改必要入口和导航。
 
 ## 所有项目统一取图标准
 
-Read [统一 Android 标注与切图标准](references/android-export.md) before annotations, assets or Android implementation. All projects use Android 375×812 dp reference viewport, PNG, xxhdpi (3×), no PNG compression/quantization, then optional WebP at the confirmed quality. Use explicit android_dp once and preserve source values. This is fixed product behavior, not another per-task confirmation.
+读取标注、素材或实现 Android 前，先阅读[统一 Android 标注与切图标准](references/android-export.md)。所有项目固定采用 Android 375×812 dp 参考视口、PNG、xxhdpi（三倍）、不压缩不减色；之后按已确认的质量选择是否转 WebP。保留源值，直接使用已经换算一次的 `android_dp`，不得重复换算。该标准不增加逐任务确认。
 
-## 4. Android fidelity and layout rules
+## 4. Android 布局与素材
 
+- 实现目标项目中的真实页面，下载的图片只是配套素材，不是最终交付。
+- 保留源层级、可见性、透明度、文字片段、填充、边框、圆角、阴影、图片引用和父子关系。
+- 使用源坐标和尺寸，先确定源画板、目标逻辑视口及项目缩放约定，不无依据认定 px 等于 dp 或套用比例。保留来源值，每个尺寸只换算一次。
+- 纯文字且无自身背景的 TextView 通常用 `wrap_content`，通过父约束、间距和对齐保持位置；按钮或标签等真实视觉容器才按需要固定尺寸，不照抄文字框宽高。
+- 按源层级采用响应式父子约束，不因设计坐标是绝对值就将整页绝对定位。
+- XML 文字仅分加粗和普通，使用 `textStyle="bold"` 或默认普通；字号用 dp，优先 `@dimen/dp_xx`。不设置 `lineHeight`、`fontFamily`、字距、额外行距、字体字重或自定义字体。保留必要文案、颜色和对齐。
+- ImageView 高度明确使用设计标注换算后的 dp，不因父容器同高改成 `match_parent`；背景宽度用 `match_parent`，非背景宽度也按设计标注，优先复用尺寸资源。
+- 图片图层使用真实导出素材，不用 AI 图片、手写 SVG 或 shape 冒充。只有源图层确为简单几何/填充且没有对应素材时，才使用 shape/vector。
+- 只导出本页面需要的素材，按源标识、图层路径等稳定信息匹配，不猜文件名。
 
-- Implement the real requested page in the target project. Downloaded images are supporting assets, not the final deliverable.
-- Preserve source hierarchy, visibility, opacity, text spans, fills, borders, radii, shadows, image references and parent-child relationships.
-- Use exact source coordinates and dimensions as source units. Establish the source canvas, target logical viewport and project scaling convention before conversion. Never assume px equals dp or apply a fixed scale factor without evidence.
-- Keep source pixel values and conversion provenance. Convert each value once.
-- Plain text controls must not have design-bound width/height copied blindly. A text-only TextView with neither its own background image nor background color should normally use wrap_content; preserve placement through parent constraints, margins and gravity. Fixed bounds are appropriate only for a real visual container such as a button/tag with its own background image or color, and only for the dimensions that define that container.
-- Use responsive parent/child constraints where the source hierarchy supports them. Do not turn an entire page into absolute coordinates merely because the design file contains absolute positions.
-- XML 文字只分加粗和不加粗，使用 textStyle="bold" 或默认普通文字；字号使用 dp，优先 @dimen/dp_xx。不设置 lineHeight、fontFamily、字距、额外行距、字体字重或自定义字体等排版属性。保留必要文案、颜色和对齐。
-- ImageView 高度明确使用设计标注换算后的 dp 尺寸，不能因父容器同高写成 match_parent；背景图宽度用 match_parent，非背景图宽度明确使用设计标注尺寸。XML 尺寸优先 @dimen/dp_xx。
-- Use a real exported asset for image layers. Do not replace an image with AI artwork, a hand-written SVG, or a shape drawable. Shape/vector drawables are appropriate only for source layers that are genuinely simple vector geometry or fills and have no corresponding image asset.
-- Export only assets used by the requested screen. Match by source IDs/path or other stable source metadata, never by filename guesswork alone.
+## 5. 目标项目规则
 
-## 5. Project-specific Android rules
+- 修改前读取模块、资源目录、构建配置、同类布局、导航、图片封装、ViewBinding 及相关调用链。
+- 遵守全局、仓库和子目录规则及开发指南，优先复用项目的 dp 转换工具和尺寸资源。
+- 只有代码、约束、过渡或测试确需引用时才添加 ID，遵守目标项目命名。
+- TextView、LinearLayout 对齐、图片缩放、字体内边距和 dp/sp 规则均依据目标项目及本次明确要求，不跨项目机械套用。
+- 不新增无关依赖、重构、页面改动或宽泛抽象。
+- 保留修改文件原有末尾换行状态，不额外格式化或增加末尾空行。
+- 不在 Android 项目留下临时测试文件或生成产物。
 
-- Before edits, inspect the target project's module structure, resource folders, build configuration, existing layouts, navigation, image-loading path, ViewBinding and relevant call chains.
-- Follow the current global and repository AGENTS rules plus the target project's own Android development guide. Prefer the project's established dp2px/dimension utilities and @dimen conventions over inventing new conversions.
-- Add XML IDs only when code, constraints, transitions or tests actually need to reference the view. Follow the target project's ID naming rules.
-- Apply project-specific TextView, LinearLayout gravity, image scaleType, font-padding and dp/sp conventions. Do not assume all Android projects share the same implementation details.
-- Do not add dependencies, refactor unrelated code, change unrelated pages, or create broad abstractions just to support a single design screen.
-- Preserve each edited file's original end-of-file newline state. Do not introduce unrelated formatting changes or trailing blank lines.
-- Do not leave temporary test files or generated artifacts in the Android project after verification.
+## 6. 素材与凭据安全
 
-## 6. Asset and credential safety
-
-- Each Lanhu account is independent from each Android project. Never bind a Lanhu credential to one Android project.
-- Include the current task_session_id and selected account_id in every remote Lanhu call over MCP or the legacy WebCodex transport. The Bridge independently checks the active confirmed session and matching account/design/project. Never paste Cookie values into ChatGPT/Codex. Never read, print, quote, log, commit or include credentials in generated files.
-- Lanhu credentials, account metadata, personal configuration and default project paths stay on the developer's machine. Never commit them or place them in README/AGENTS.
-- Respect provider project roles, seats and export permissions. Do not bypass access restrictions.
-- Keep downloaded/exported files within the explicitly selected registered Android project and its confirmed resource path. Do not write to arbitrary locations or outside the target repository unless the user explicitly authorizes it.
-- If a required source asset is unavailable or permission is denied, report it. Do not fabricate a substitute.
+- 蓝湖账号与 Android 项目独立，不将一份凭据绑定到某个项目。
+- 两种传输的每次远程调用都传当前任务和所选账号；桥接服务独立核实活动确认状态及账号、设计和项目匹配。
+- 不将 Cookie 发入聊天，不读取回显、记录日志、提交或写入生成文件。凭据、账号元数据、个人配置和默认项目路径留在本机，不放入 README 或 AGENTS。
+- 默认直接导出，不增加权限询问；尊重真实角色、席位和访问限制，被拒绝时停止相关导出并说明。
+- 下载与导出仅写入选定、已登记项目的确认资源目录，不越界或任意写入其他位置；项目外写入需明确授权。
+- 必要源素材不可用或权限被拒绝时如实说明，不伪造替代品。
 
 ## 7. 开发结束
 
-开发完成后记录 implemented 并结束任务。默认不运行构建、Gradle、Lint、测试、安装、真机或模拟器操作、截图比较等后续验证；只有用户另行明确要求时才执行，不声称未执行的验证通过。
-- 保留实现所需的源码、标注读取、切图导出和素材尺寸校验。
-- 不提交、不推送、不切分支、不部署、不清理用户工作区。
+完成后记录 `implemented` 并结束。默认不执行构建、Gradle、Lint、测试、安装、真机、模拟器或截图比较；只有用户明确要求时执行，不虚报通过。正常保留实现所需的源码和标注读取、切图导出及素材尺寸校验。
 
-## 8. Final report
+不提交、不推送、不切分支、不部署、不清理用户工作区。
 
-Report Lanhu as the source platform, selected account label (never account_id or credential values), Lanhu project/group/board/frame, exact design link, selected Android project alias and root, source canvas and units, coordinate conversion, layers/nodes and assets read/exported, exact Android files changed, implementation result and remaining work. State that build, Lint and device/screenshot verification were not run by default. Clearly distinguish implemented, validated, failed and not-yet-implemented work.
+## 8. 交付说明
+
+说明来源为蓝湖、可读账号名称、蓝湖项目/分组/画板/版本、准确设计链接、Android 项目及根目录、源画板与单位、坐标换算、已读取图层和素材、导出路径、实际改动文件和待完成项。账号标识与凭据保持内部使用。
+
+区分已实现、真实验证通过、失败和未实现；默认明确说明未运行构建、Lint 或设备截图验证。

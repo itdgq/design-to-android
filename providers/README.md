@@ -1,30 +1,30 @@
-# Lanhu MCP adapter
+# 蓝湖 MCP 适配层
 
-This directory contains the Lanhu source adapter used by Design to Android. Lanhu is the only supported design platform in the current product scope. No provider registry or cross-platform normalized contract is maintained.
+本目录包含蓝湖设计数据适配层，供蓝湖设计转 Android 工具使用。当前只支持蓝湖，不维护跨平台适配器注册表或统一数据协议。
 
-## Adapter responsibilities
+## 适配层职责
 
-The implementation lives in lanhu/bridge.py and is registered locally as the lanhu_design MCP server. It owns:
+实现位于 `lanhu/bridge.py`，在本机注册为 `lanhu_design` MCP 服务，负责：
 
-1. Lanhu URL validation and parsing.
-2. Local account discovery and request-scoped authentication.
-3. Lanhu API transport and project/board discovery.
-4. Complete, paginated annotation and layer extraction.
-5. Exportable asset discovery and stable layer-to-asset matching.
-6. Asset download, WebP conversion and safe output-path enforcement.
+1. 校验和解析蓝湖链接。
+2. 发现本机账号，并按每次请求隔离认证信息。
+3. 调用蓝湖接口，读取项目和画板。
+4. 完整分页读取标注和图层。
+5. 发现可导出素材，按稳定图层标识匹配。
+6. 下载素材、转换 WebP，并强制检查安全输出路径。
 
-The Bridge never writes Android source code. It exports selected assets only beneath a registered Android project root that is also present in LANHU_ALLOWED_PROJECT_ROOTS.
+桥接服务不写 Android 源码。切图只能写入已登记、且位于 `LANHU_ALLOWED_PROJECT_ROOTS` 允许列表中的 Android 项目根目录内。
 
-## Lanhu design data
+## 蓝湖原始设计数据
 
-The Lanhu image API may return a flat info layer list or a nested artboard tree. The Bridge parses both as Lanhu response formats. The artboard-tree parser is not a second design-platform adapter.
+蓝湖图片接口可能返回平铺的 `info` 图层列表，也可能返回嵌套的画板树。两者都属于蓝湖响应格式；画板树解析器不代表支持第二种设计平台。
 
-Keep Lanhu-native layer IDs, parent relationships, layer paths, geometry, typography, fills, strokes, effects, image references and export metadata. Do not force these fields into an unused cross-platform schema.
+保留蓝湖原始图层标识、父子关系、路径、几何信息、文字样式、填充、描边、效果、图片引用和导出元数据，不为不存在的跨平台协议丢弃有效字段。
 
-## Account and project isolation
+## 账号与项目隔离
 
-- Lanhu credentials live under the current user's ~/.design-to-android/providers/lanhu directory, never in Git.
-- Multiple Lanhu accounts are selected explicitly per task. Pass the same account_id to every Lanhu MCP call; do not mutate a process-global active account.
-- Android project registration and write authorization are separate from Lanhu authentication.
-- Asset export requires a registered project ID and an exact matching root in the MCP allowlist.
-- Cookie values, account metadata, personal configuration and project roots must never be committed.
+- 蓝湖凭据保存在当前使用者的 `~/.design-to-android/providers/lanhu`，不进入 Git。
+- 每项任务独立选择账号，所有蓝湖远程调用传入同一个 `account_id`，不修改进程全局账号。
+- Android 项目登记及写入授权独立于蓝湖认证。
+- 素材导出同时要求已登记的项目标识和 MCP 允许列表中的精确根目录。
+- Cookie、账号元数据、个人配置和真实项目根目录不得提交。

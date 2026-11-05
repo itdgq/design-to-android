@@ -1,283 +1,242 @@
-# Design to Android
+# 蓝湖设计转 Android
 
-Design to Android turns Lanhu design boards into native Android pages. The workflow reads Lanhu design data and real assets, implements XML and necessary Kotlin/Java in an existing Android project, and stops after implementation. Builds, tests, Lint and device/screenshot verification run only when explicitly requested.
+本工具通过 Codex 读取蓝湖设计稿的标注和真实切图，在已有 Android 项目中实现 XML 页面及必要的 Kotlin/Java 代码。默认完成开发即结束，只有用户明确要求时才执行构建、测试、Lint 或设备截图验证。
 
-- One Codex Skill entry: $design; Lanhu is the only supported design platform.
-- Multiple Lanhu accounts, selected independently from Android projects.
-- Multiple registered Android projects, selected independently for each task.
-- Local credentials and personal configuration never enter Git.
-- 所有需要浏览器访问的链接使用外置浏览器：优先读取已打开的对应标签页并复用当前浏览器登录状态，没有可用外置浏览器时拉起系统默认浏览器；不使用 Codex 内置浏览器。蓝湖数据与切图仍通过 Bridge 读取。
+- 唯一技能入口：`$design`，当前只支持蓝湖。
+- 支持多个蓝湖账号，账号与 Android 项目独立选择。
+- 支持登记多个 Android 项目，每项任务独立选择。
+- 凭据和个人配置只保存在本机，不进入 Git。
+- 浏览器链接使用外置浏览器：优先复用已打开的对应标签页和登录状态；没有可用外置浏览器时，使用系统默认浏览器。蓝湖数据读取与切图导出仍通过桥接服务完成。
 
-## Current support
+## 已支持的能力
 
-| Capability | Status | Notes |
+| 能力 | 状态 | 说明 |
 |---|---|---|
-| Codex Skill $design | Implemented | The only Skill entry; coordinates environment management and Lanhu design development |
-| Local task-session manager | Implemented | Isolates task-level account/project/input/progress state without changing persistent defaults |
-| Lanhu MCP Bridge | Implemented | Local lanhu_design server for design data and asset export; `$design` uses a tool-owned macOS input window and blocking structured confirmation. Both MCP and legacy WebCodex transports enforce the active confirmed task session. The legacy native-form endpoint is retained only for compatibility. |
-| Multiple Lanhu accounts | Implemented | Per-account Cookie files; explicit account_id on every remote tool call |
-| Android project registry | Implemented | Register, list, select default, remove and authorize multiple roots |
-| Android implementation workflow | Skill-coordinated | Codex implements in the selected project; no standalone XML-generation engine is claimed |
-| WebP conversion | Implemented | On success the original file is deleted and only WebP remains; on failure the original is retained |
-| Other design platforms | Unsupported | The current product scope is Lanhu-only; no other platform adapter is maintained. |
+| `$design` 技能 | 已实现 | 环境管理和设计开发的唯一入口 |
+| 本机任务管理 | 已实现 | 隔离任务中的账号、项目、输入和进度，不修改永久默认值 |
+| 蓝湖 MCP 桥接服务 | 已实现 | 本机 `lanhu_design` 服务；配置由工具自带的 macOS 窗口收集，确认后自动继续。MCP 与旧版 WebCodex 传输均检查已确认任务；旧版表单接口仅用于兼容 |
+| 多蓝湖账号 | 已实现 | 每个账号独立保存 Cookie，每次远程调用明确传入 `account_id` |
+| Android 项目登记 | 已实现 | 支持登记、列出、切换默认项目、移除项目和精确路径授权 |
+| Android 页面开发 | 由技能协调 | 在选定项目中实现页面，不宣称存在独立的 XML 自动生成引擎 |
+| WebP 转换 | 已实现 | 成功后删除中间 PNG，仅保留 WebP；失败则保留标准 PNG |
+| 其他设计平台 | 暂不支持 | 当前不维护其他平台的适配器 |
 
-## Architecture
-~~~~text
+## 整体架构
+
+```text
 Codex
 └── $design
-    ├── Environment management
-    │   ├── Diagnose / install / update Skill and MCP
-    │   └── Manage account and project registrations
-    └── Design development
-        ├── Create or resume task session
-        ├── Select task-level account and Android project
-        ├── Open tool-owned macOS form, validate and continue after confirmation
-        ├── Lanhu MCP (providers/lanhu/bridge.py)
-        ├── Read design data and export real assets
-        └── Android implementation and delivery
-~~~~
-Lanhu authentication and source APIs stay inside the Lanhu Bridge. The Android implementation consumes Lanhu design data and never handles credentials.
+    ├── 环境管理
+    │   ├── 诊断、安装、更新技能与 MCP
+    │   └── 管理账号与项目登记
+    └── 设计开发
+        ├── 创建或恢复任务
+        ├── 选择本任务的账号与 Android 项目
+        ├── 打开原生配置窗口，等待有效确认
+        ├── 蓝湖桥接服务（providers/lanhu/bridge.py）
+        ├── 读取标注，导出真实素材
+        └── 实现 Android 页面并交付
+```
 
-See docs/ARCHITECTURE.md and providers/README.md for the Lanhu Bridge responsibilities and security boundaries.
+蓝湖认证和接口调用只在桥接服务内处理。Android 实现只消费设计数据，不接触蓝湖凭据。职责边界见[架构说明](docs/ARCHITECTURE.md)和[适配层说明](providers/README.md)。
 
-## Environment requirements
+## 环境要求
 
-- macOS.
-- Python 3.9 or newer.
-- Apple Command Line Tools with Swift/AppKit for the tool-owned configuration window.
-- Codex desktop, CLI or IDE integration.
-- A local Android project and the user's permission to modify it.
-- For Lanhu: the developer's own Lanhu account with access to the target project and exportable slices.
-- Pillow 11.2.1 for standardized Android PNG export and optional WebP conversion. The installer checks and installs it in the Python environment used by the MCP server.
+- macOS。
+- Python 3.9 或更高版本。
+- Apple 命令行开发工具，包含编译原生配置窗口所需的 Swift 和 AppKit。
+- Codex 桌面端、命令行或 IDE 集成环境。
+- 本机已有 Android 项目，并获得用户对目标项目的修改授权。
+- 使用者自己的蓝湖账号，能够访问目标设计和切图。
+- Pillow 11.2.1，用于标准 PNG 导出与可选的 WebP 转换。安装程序会检查并按计划安装到 MCP 使用的 Python 环境。
 
-The Lanhu adapter uses unofficial Lanhu API endpoints, not an official Lanhu SDK. Lanhu API changes may affect compatibility. The adapter never bypasses account roles, seats or export permissions.
+本工具使用蓝湖的非官方接口，不是蓝湖官方 SDK。平台接口变化可能影响兼容性；工具不会绕过蓝湖账号角色、席位或导出权限。
 
-## First-time setup
+## 首次安装
 
-README is the first-install entry point. Prefer giving Codex the absolute path to this file while the cloned repository is accessible in the current Codex environment. Do not upload the README as a substitute for opening the repository: an uploaded copy can be read, but it does not grant access to the adjacent scripts.
+README 是首次安装入口。请先将仓库克隆到本机，再把此文件的绝对路径交给 Codex。只上传 README 文件不能让 Codex 访问旁边的安装脚本。
 
-Send Codex an instruction like this (replace the path with the real local path):
+### 1. 获取源码
 
-> Please read `/absolute/path/to/design-to-android/README.md` and `docs/CODEX_SETUP_AND_USAGE.md` completely, then carry out the first-time Design to Android installation. You may ask me for missing Android project paths or other required information. Inspect the plan first and ask before the first changes to Codex configuration, dependency installation, account credentials or MCP project authorization. Run the repository scripts yourself; do not ask me to type Python commands. Never ask me to paste Cookie or Token values into chat. Do not run any Git initialization, commit, push or branch/remote operation.
-
-If the user uploads README instead, Codex can read it and prepare the steps, but must ask the user to open or provide the absolute path to the cloned repository before executing scripts. The repository root must be accessible to Codex.
-
-### 1. Get the source
-
-~~~~bash
+```bash
 mkdir -p "$HOME/Tools"
 cd "$HOME/Tools"
 git clone https://github.com/itdgq/design-to-android.git
 cd design-to-android
-~~~~
+```
 
-Use the actual repository clone URL and folder. For a private repository, complete GitHub authentication locally; never put a Personal Access Token in a URL or script.
+本仓库公开，无需登录 GitHub 即可克隆。如果使用私有副本，请在本机完成 GitHub 认证，不把个人访问令牌写进地址或脚本。
 
-### 2. Install the Skill and Lanhu MCP
+### 2. 让 Codex 完成安装
 
-Normally, do not run Python commands manually. Ask Codex to execute the installer from the accessible repository after reading this README and the setup guide. Codex should:
+将下面的指令发给 Codex，并把示例路径替换成实际绝对路径：
 
-1. Check macOS, Python, Pillow/WebP and the existing Codex environment.
-2. Inspect the installer's dry-run plan and show the exact managed local paths it will change.
-3. Ask for any missing Android project roots and account labels. Never ask for Cookie values in chat; the Cookie importer must read the local clipboard.
-4. After the user approves first-time setup, run `scripts/install_codex.py` itself, passing registered project roots when the user supplied them.
-5. Verify the installed `~/.agents/skills/design` files and the exact `lanhu_design` MCP entry while preserving unrelated Skills, MCP servers, environment variables and credentials.
-6. Verify the Bridge self-test and unit tests, then check that the current Codex conversation can discover the local `lanhu_design` tools for account/project listing, authentication, design inspection, annotations, assets and export. The legacy `design_collect_task_inputs` endpoint may remain in the tool list, but the normal `$design` workflow must not call it.
-7. The normal `$design` workflow opens the tool-owned macOS window through `scripts/design_form.py`, which waits for structured input. Confirmation validates locally and atomically confirms the task; no second chat message is required. It supports manual registered/allowlisted project roots, an editable project chooser that fills project-specific saved settings, an independent project-relative image suffix, an optional page name (blank means the verified group), and remembered successful inputs. No remote reads, Android inspection or export occurs before confirmation. Do not modify global approval settings or Codex configuration to force a window to run.
-The installer installs/updates the single `$design` Skill, registers the local `lanhu_design` MCP, checks Pillow 11.2.1/WebP support, migrates a valid legacy default project when possible, and merges registered project roots into the managed MCP allowlist. If a proposed change would install/upgrade packages, alter authorization roots or affect unrelated configuration, explain and obtain approval first.
+```text
+请完整读取 /你的绝对路径/design-to-android/README.md 和 docs/CODEX_SETUP_AND_USAGE.md，完成蓝湖设计转 Android 工具的首次安装。缺少 Android 项目路径或必要信息时再问我。先查看并展示安装计划，在首次修改 Codex 配置、安装依赖、写入账号凭据或更新 MCP 项目授权前取得确认；由你运行仓库脚本，不要让我手动输入 Python 命令。Cookie 和 Token 不发送到聊天。不要执行 Git 初始化、提交、推送、分支或远端操作。
+```
 
-The normal `$design` workflow opens the tool-owned macOS window through `scripts/design_form.py`, which waits for structured input. Confirmation validates locally and atomically confirms the task; no second chat message is required. It supports manual registered/allowlisted project roots, an editable project chooser that fills project-specific saved settings, an independent project-relative image suffix, an optional page name (blank means the verified group), and remembered successful inputs. No remote reads, Android inspection or export occurs before confirmation. The window uses local registries, never reads existing Cookie contents, and offers an optional masked field to update only the selected account. Entered credentials stay on the machine and never enter task/default files or returned output.
+Codex 应按以下步骤安装：
 
-### 3. Register Android projects
+1. 检查 macOS、Python、Pillow/WebP 和已有 Codex 环境。
+2. 读取[完整使用手册](docs/CODEX_SETUP_AND_USAGE.md)，预览安装计划，说明本次涉及的本机路径。
+3. 仅询问缺失的项目根目录和账号名称；Cookie 由本机窗口或剪贴板处理，不在聊天中收集。
+4. 用户确认首次安装计划后，从仓库根目录运行 `scripts/install_codex.py`，按已提供信息登记项目。
+5. 检查安装后的 `~/.agents/skills/design` 和精确的 `lanhu_design` MCP 条目，保留其他技能、服务、环境变量和凭据。
+6. 确认当前对话能发现技能和 MCP 工具。默认不运行测试；需要深度诊断时，由用户明确提出。
+7. 日常 `$design` 使用工具自带的 macOS 配置窗口。点击“确认开始”完成输入与执行确认，不再要求第二条聊天确认。窗口不可用时停止，不通过更改全局权限强制启动。
 
+安装器只管理本工具的单一技能与 MCP 条目，并检查 Pillow 11.2.1/WebP 支持；必要时迁移有效的旧版默认项目，并合并明确授权的项目根目录。依赖安装、授权范围变化、数据迁移或无关配置变更必须先说明并取得相应授权。
 
-Normal workflow: ask `$design` to register, list, switch or remove an Android project. Codex runs the project manager and asks for the absolute project root and alias only when needed. The commands below are advanced manual alternatives.
+### 3. 登记 Android 项目
 
-List registered projects:
+日常直接让 `$design` 添加、列出、切换或移除项目，由 Codex 运行管理脚本。项目根目录必须是已存在的绝对路径；只有信息缺失时才询问。
 
-~~~~bash
-python3 scripts/manage_projects.py list
-~~~~
+以下是高级手动操作示例：
 
-Add a project:
+```bash
+# 列出项目
+python3 -B scripts/manage_projects.py list
 
-~~~~bash
-python3 scripts/manage_projects.py add \
-  --id hemachangting \
-  --root "$HOME/Android/hemachangting" \
+# 添加项目并设为默认
+python3 -B scripts/manage_projects.py add \
+  --id android_a \
+  --root "$HOME/Android/project-a" \
   --default
-~~~~
 
-Add another project:
+# 添加另一个项目
+python3 -B scripts/manage_projects.py add \
+  --id android_b \
+  --root "$HOME/Android/project-b"
 
-~~~~bash
-python3 scripts/manage_projects.py add \
-  --id haimachangting \
-  --root "$HOME/Android/haimachangting"
-~~~~
+# 切换默认项目
+python3 -B scripts/manage_projects.py set-default --id android_b
 
-Switch the default:
+# 移除登记并撤销对应的 MCP 路径授权
+python3 -B scripts/manage_projects.py remove --id android_a
+```
 
-~~~~bash
-python3 scripts/manage_projects.py set-default --id haimachangting
-~~~~
+移除登记不会删除 Android 目录。项目登记和 MCP 写入授权是两项独立检查，管理器会同时更新。图片输出目录输入为相对项目根目录的后缀，例如 `/app/src/main/res/drawable-xxhdpi`，实际路径为：
 
-Remove a registration and revoke its MCP path authorization:
+```text
+<Android 项目根目录>/app/src/main/res/drawable-xxhdpi
+```
 
-~~~~bash
-python3 scripts/manage_projects.py remove --id haimachangting
-~~~~
+### 4. 配置自己的蓝湖账号
 
-Removing a registration never deletes the Android directory. Project aliases are local identifiers; each project root must be an existing absolute path. The image input is a suffix such as `/app/src/main/res/drawable-xxhdpi`; the actual destination is resolved safely beneath the selected root:
+每位使用者使用自己的蓝湖账号。日常直接让 `$design` 添加、列出、切换或移除账号。也可在首次配置窗口的隐藏输入框中填写 Cookie；已有凭据时留空即可复用。
 
-~~~~text
-<Android project root>/app/src/main/res/drawable-xxhdpi
-~~~~
+高级手动导入方式：先在浏览器登录自己的蓝湖账号，将请求中的 Cookie 复制到本机剪贴板，再运行：
 
-Registration and MCP authorization are separate checks. The project manager updates both together.
-
-### 4. Import a personal Lanhu account
-
-Normal workflow: ask `$design` to add, list, switch or remove a Lanhu account. Codex can invoke the local account manager; for a new Cookie, it asks you to sign in and copy the request Cookie to the local clipboard, then runs the importer locally. Never paste credentials into chat. The commands below are advanced manual alternatives.
-
-Each developer signs in to Lanhu using their own account, then imports the request Cookie locally:
-
-~~~~bash
-python3 scripts/import_cookie.py \
+```bash
+python3 -B scripts/import_cookie.py \
   --account-id work \
   --label "工作账号" \
   --clipboard
-~~~~
 
-The importer reads the macOS clipboard locally with pbpaste, extracts only the required session fields, and writes the account-specific file with restrictive permissions. It never displays the Cookie value.
+# 列出账号
+python3 -B scripts/import_cookie.py --list-accounts
 
-List accounts:
-
-~~~~bash
-python3 scripts/import_cookie.py --list-accounts
-~~~~
-
-Add another account using another ID, then switch the default if desired:
-
-~~~~bash
-python3 scripts/import_cookie.py \
+# 添加第二个账号
+python3 -B scripts/import_cookie.py \
   --account-id client_a \
   --label "客户 A" \
   --clipboard
 
-python3 scripts/import_cookie.py --set-default-account client_a
-~~~~
+# 切换默认账号
+python3 -B scripts/import_cookie.py --set-default-account client_a
 
-Remove an account (the default account must be switched first):
+# 移除账号；不能直接移除当前默认账号
+python3 -B scripts/import_cookie.py --remove-account work
+```
 
-~~~~bash
-python3 scripts/import_cookie.py --remove-account work
-~~~~
+导入器通过本机 `pbpaste` 读取剪贴板，只保存必要会话字段，设置严格文件权限，不回显 Cookie。每次远程调用使用本任务选定的 `account_id`，不会切换进程全局账号，避免并发串号。
 
-The selected account is passed as account_id on every Lanhu MCP call. A task never changes a process-global account, so concurrent tasks cannot silently switch credentials. The default account is a convenience only.
+旧版 `~/.lanhu/cookie` 和 `LANHU_COOKIE_FILE` 继续作为 `legacy-default` 兼容读取；新账号使用独立目录，不覆盖旧凭据。
 
-The previous ~/.lanhu/cookie and LANHU_COOKIE_FILE locations remain readable as a compatibility account named legacy-default. New accounts use the per-account store.
+### 5. 启用并开始使用
 
-### 5. Verify and enable
+安装后先确认当前对话能否发现 `$design` 和 `lanhu_design` 工具。如果已经可用，直接在当前对话输入 `$design`；只有配置确实尚未被主机重新加载时，才需要重启 Codex 或新开对话。
 
-After installation, first check whether the current Codex conversation can discover the installed `$design` Skill and the `lanhu_design` MCP tools. If both are available, do not restart: tell the user to enter `$design` in this same conversation. If the MCP configuration or Skill has not been reloaded by the host, explain exactly what is missing and ask the user to restart Codex or open a new conversation only when necessary.
+窗口会恢复本任务或项目已保存的配置。填写项目、根目录、图片输出后缀、蓝湖链接、需求文档链接和分组名称；页面名称留空表示整个指定分组，填写则仅开发对应页面。
 
-After invoking `$design`, the Skill restores or creates an isolated task session, reuses valid task-level account/project selections, opens the configuration window with saved inputs and waits for its confirmation button. Explicitly switching the project does not change the selected Lanhu account, and vice versa.
+点击“确认开始”后自动继续。取消、关闭、超时或校验失败不会触发远程读取、Android 源码检查或切图导出。
 
-## Updating
+## 更新工具
 
-1. The developer updates the source checkout themselves using their normal Git workflow. The Skill never runs `git status`, `git pull`, branch, commit or push commands.
-2. After the source update has completed, enter `$design` in Codex.
-3. The Skill resolves the tool root from the configured `lanhu_design` MCP `cwd`, runs the installer dry-run, and synchronizes only the managed `$design` Skill and `lanhu_design` MCP entry when the plan is limited to those owned components.
-4. If the plan requires package installation, project allowlist changes, data migration or any unrelated configuration change, Codex shows the exact plan and asks before proceeding.
-5. Codex validates the Bridge self-test and unit tests, then reports whether the current conversation can use the updated Skill/MCP or needs a reload.
-
-Normal updates preserve local Cookie files, account labels, project registrations, task sessions and unrelated Codex settings. No account needs to be re-imported unless its Lanhu authentication has expired.
-
-To add an Android project or Lanhu account, ask `$design` in natural language. Codex runs the existing project/account management scripts and asks only for the missing path, label or local clipboard action. The Python commands shown later in this README are advanced manual alternatives, not the normal team workflow.
-
-## Tests and self-check
-
-~~~~bash
-python3 -B -m unittest discover -s tests -v
-python3 -B providers/lanhu/bridge.py --self-test
-~~~~
-
-Unit tests use temporary directories and fake credentials. They do not access Lanhu or modify Android projects.
-
-## Local-only data and credential safety
-
-These locations are per-user local data and must never be committed:
-
-| Local path | Purpose |
-|---|---|
-| ~/.design-to-android/providers/lanhu/accounts.json | Lanhu account IDs and display labels; no Cookie values |
-| ~/.design-to-android/providers/lanhu/accounts/<id>/cookie | Each Lanhu account's Cookie credentials |
-| ~/.design-to-android/projects/projects.json | Android project aliases, roots and default selection |
-| ~/.design-to-android/form-defaults.json | Last successfully confirmed form inputs, without credentials |
-| ~/.design-to-android/sessions/ | Non-secret task-session state, one file per independent design task |
-| ~/.codex/config.toml | Local Codex MCP configuration and allowlist |
-| ~/.agents/skills/design | Installed copy of the single $design Skill |
-| ~/.lanhu/cookie | Legacy Cookie location, retained for compatibility |
-
-Account directories and Cookie files use restrictive permissions. The repository contains only public source, tests, Skill rules, installation scripts and documentation. Never paste credentials into ChatGPT/Codex, README, AGENTS, issue trackers or logs.
-
-The repository .gitignore excludes local config directories, Cookie files, Python caches, backups and generated asset manifests. Review it before initializing a Git repository.
-
-## Repository layout
-
-~~~~text
-design-to-android/
-├── design_config.py
-├── providers/
-│   ├── __init__.py
-│   ├── README.md
-│   └── lanhu/
-│       ├── __init__.py
-│       ├── README.md
-│       └── bridge.py
-├── scripts/
-│   ├── DesignForm.swift
-│   ├── design_form.py
-│   ├── design_session.py
-│   ├── import_cookie.py
-│   ├── install_codex.py
-│   └── manage_projects.py
-├── skills/
-│   └── design/
-│       ├── SKILL.md
-│       ├── AGENTS.md
-│       └── platforms/
-│           └── lanhu/AGENTS.md
-├── docs/
-│   ├── ARCHITECTURE.md
-│   └── CODEX_SETUP_AND_USAGE.md
-├── tests/
-│   ├── test_design_config.py
-│   ├── test_design_session.py
-│   ├── test_import_cookie.py
-│   ├── test_install_codex.py
-│   ├── test_lanhu_bridge.py
-│   └── test_manage_projects.py
-├── .gitignore
-└── README.md
-~~~~
-
-## 版本分组、需求文档与增量开发（1.5.0）
-
-配置窗口新增必填“需求文档地址”，位于“分组名称”上方，沿用按项目记忆和任务隔离。页面名称非空时只开发该页并补必要导航；留空时按真实版本分组增量开发，核对实际源码后跳过已完成部分。
-
-蓝湖分组归属、范围版本固化、逐页进度与验证方式见 [使用手册](docs/CODEX_SETUP_AND_USAGE.md#版本分组需求文档与增量开发150)；开发工作流见 [版本、需求文档与增量开发](skills/design/references/version-scope.md)。
-
-## 所有项目统一取图配置（1.5.1）
-
-固定采用 Android 375 × 812 dp 参考视口、PNG、xxhdpi（3倍）、PNG不压缩；先校验PNG格式与实际像素尺寸，再进行可选WebP转换。标注保留源值并提供明确的Android dp换算，长页面不强制缩放到812 dp高度。详见 [统一取图标准](skills/design/references/android-export.md)。
+1. 使用者按自己的 Git 流程更新本机源码，例如在仓库中执行 `git pull`；`$design` 本身不代为拉取、提交或推送。
+2. 源码更新完成后，在 Codex 输入 `$design`。
+3. 技能从 `lanhu_design` MCP 配置的 `cwd` 找到源码，先预览安装计划。
+4. 如果只更新本工具管理的单一技能和精确 MCP 条目，直接同步；涉及依赖、项目授权、数据迁移或无关配置时，先说明并取得相应授权。
+5. 正常更新保留本机账号、Cookie、项目登记、任务和其他 Codex 配置。默认不运行测试；需要时由用户明确要求。
 
 ## 默认开发约定
 
-- 切图默认直接导出，不询问权限；实际被蓝湖拒绝时才提示缺少权限。
-- XML 字号用 dp，文字只分加粗和普通，不设置 lineHeight、fontFamily 等排版属性。
-- ImageView 高度按设计标注；背景宽度用 match_parent，非背景宽度按设计标注。
-- 完成开发即结束，默认不运行构建、Lint、测试、安装或设备截图验证；只有用户明确要求时才执行。
+- 默认有切图导出权限，直接执行导出；只有实际被蓝湖拒绝时才提示缺少权限，不增加权限询问。
+- XML 文字只分加粗和普通；字号用 dp，优先复用 `@dimen/dp_xx`；不设置 `lineHeight`、`fontFamily`、额外行距或字距。
+- ImageView 高度按设计标注；背景图宽度用 `match_parent`，非背景图宽度按标注。
+- 完成开发后记录进度并结束。默认不运行构建、Lint、测试、安装、真机、模拟器或截图比较；只有用户明确要求时才执行。
+- 复用目标 Android 项目的基类、图片加载、导航、存储和尺寸约定，不引入无关重构。
 
-仓库公开供下载和拉取，仅维护者有仓库写权限；每位使用者的蓝湖凭据和 Android 项目配置保存在自己的电脑。
+## 版本分组与增量开发
+
+一个蓝湖分组对应一个版本。页面名称非空时，只开发该页面并补必要的入口和返回衔接；留空时，处理已核实的整个分组及子分组，不扩大到整个项目。
+
+先读取需求文档并核对真实源码。已经满足需求的页面跳过；部分完成的页面只补缺失部分。首次读取固化设计范围和源版本，后续变化需说明并获得更新范围的授权。
+
+进度保存在本机，不提交到仓库。详细流程见[版本、需求文档与增量开发](skills/design/references/version-scope.md)。
+
+## 统一取图标准
+
+所有项目使用 Android 375 × 812 dp 参考视口，先生成 PNG、xxhdpi（3 倍）素材，不压缩、不减色；校验实际格式和尺寸后，再按窗口确认的质量转换为 WebP。
+
+源标注保留原始值，并提供明确的 `android_dp` 换算结果，只换算一次。长页面保留内容高度，不强行缩放到 812 dp。WebP 质量 100 表示最高质量的有损转换，不是无损。
+
+具体来源、尺寸换算和失败处理见[统一 Android 标注与切图标准](skills/design/references/android-export.md)。
+
+## 测试与自检
+
+仅在用户明确要求深度诊断或测试时执行：
+
+```bash
+python3 -B -m unittest discover -s tests -v
+python3 -B providers/lanhu/bridge.py --self-test
+```
+
+单元测试使用临时目录和虚构凭据，不访问蓝湖或修改 Android 项目。
+
+## 本机数据与凭据边界
+
+以下内容只保存在各使用者电脑上，不上传 GitHub：
+
+| 本机路径 | 用途 |
+|---|---|
+| `~/.design-to-android/providers/lanhu/accounts.json` | 账号标识与显示名称，不保存 Cookie |
+| `~/.design-to-android/providers/lanhu/accounts/<id>/cookie` | 各账号 Cookie |
+| `~/.design-to-android/projects/projects.json` | Android 项目别名、根目录与默认选择 |
+| `~/.design-to-android/form-defaults.json` | 成功确认的表单输入，不含凭据 |
+| `~/.design-to-android/sessions/` | 各独立任务的非秘密状态 |
+| `~/.codex/config.toml` | 本机 Codex MCP 配置与允许路径 |
+| `~/.agents/skills/design` | 已安装的技能副本 |
+| `~/.lanhu/cookie` | 旧版 Cookie 兼容位置 |
+
+账号目录和 Cookie 文件使用严格权限。仓库仅包含通用源码、测试、安装程序、技能和公开文档。Cookie、Token、密码、个人路径和认证配置不得写入聊天、文档、规则、问题讨论或日志。
+
+`.gitignore` 已排除本机配置目录、Cookie 文件、Python 缓存、备份和导出清单；上传前仍须检查实际提交内容。
+
+## 仓库目录
+
+| 路径 | 内容 |
+|---|---|
+| `design_config.py` | 本机账号、项目和配置管理 |
+| `providers/lanhu/bridge.py` | 蓝湖 MCP 桥接服务 |
+| `scripts/DesignForm.swift` | macOS 原生配置窗口 |
+| `scripts/design_form.py` | 窗口启动与确认处理 |
+| `scripts/design_session.py` | 任务与页面进度管理 |
+| `scripts/import_cookie.py` | 本机蓝湖凭据导入 |
+| `scripts/install_codex.py` | 技能和 MCP 安装程序 |
+| `scripts/manage_projects.py` | Android 项目登记与授权 |
+| `skills/design/` | `$design` 技能及规则 |
+| `docs/` | 架构与完整使用说明 |
+| `tests/` | 本机单元测试 |
+
+本仓库公开供下载和拉取，仅维护者具有仓库写权限。同事克隆后按本文安装，分别配置自己的蓝湖账号和 Android 项目。

@@ -1,74 +1,77 @@
 ---
 name: design
-description: Use when the user invokes $design or asks to check, install, update, repair, or manage Design to Android, Lanhu accounts, Android projects, or implement an Android screen from a Lanhu design.
+description: 用户调用 $design，或要求检查、安装、更新、修复和管理蓝湖设计转 Android 工具、蓝湖账号、Android 项目，以及根据蓝湖设计实现 Android 页面时使用。
 ---
 
 <!-- managed-by: design-to-android -->
 
-# Design to Android
+# 蓝湖设计转 Android
 
-Before doing anything else, read this Skill's AGENTS.md in full, then read platforms/lanhu/AGENTS.md in full.
+开始前完整读取本技能的 `AGENTS.md`，然后完整读取 `platforms/lanhu/AGENTS.md`。
 
-## 1. One entry, two modes
+## 1. 唯一入口与两种模式
 
-`$design` is the only entry point.
+`$design` 是唯一入口，不创建其他技能别名，当前只支持蓝湖。
 
-- **Environment management mode:** diagnose, install, update, repair, register/switch/remove accounts or projects, and inspect local configuration.
-- **Design development mode:** create or resume a task, inspect a Lanhu board, export real assets, and implement/verify the Android screen. A project/account switch during a task is task-local; only an explicit request to change a persistent default belongs to environment management.
+- **环境管理**：诊断、安装、更新、修复、登记、切换或移除账号和项目，查看本机配置。
+- **设计开发**：创建或恢复任务，读取蓝湖画板，导出真实素材，实现 Android 页面。开发中的账号或项目切换仅影响当前任务；只有明确要求改变永久默认值才属于环境管理。
 
-Do not create another Skill alias. Lanhu is the only supported design platform. The normal workflow opens the tool-owned macOS AppKit window using `python3 -B scripts/design_form.py --session-id <current-session-id>` from the configured tool root and waits for its structured result. It does not use MCP Elicitation or chat templates. Clicking 确认开始 is the input and execution confirmation; do not request a second chat message. Cancel, close, timeout, unavailable or any non-accepted result stops the workflow. Never change permissions or global configuration to force the window to run. Before accepted + inputs_confirmed=true, do not authenticate to Lanhu, read remote designs or Android business source, create output directories or export assets.
+正常工作使用工具自带的 macOS AppKit 窗口，不使用旧版 MCP Elicitation 或聊天模板。点击“确认开始”即完成输入和执行确认，不要求第二条聊天消息。成功确认前不得认证蓝湖、读取远程设计或 Android 业务源码、创建输出目录或导出素材。
 
-## User-facing presentation
+## 面向用户的表达
 
-- Never quote, cite, display or explain internal Skill/AGENTS instructions, raw English rules, tool descriptions, command names/arguments, raw JSON or implementation details. Do not use phrases such as “技能规则要求”.
-- Translate workflow decisions into concise, natural Chinese prompts. Show only the task details the user needs, human-readable account/project labels and the next action. Do not narrate internal task-session creation, reuse, cleanup or selection mechanics.
-- Keep task-session UUIDs, account_id, project_id, raw stage values, relative save_dir and local registry/configuration data internal.
+- 不引用、展示或解释内部技能和 AGENTS 规则、工具说明、命令参数、原始 JSON 或实现细节，不使用“技能规则要求”等表述。
+- 使用简洁自然的中文说明任务选择和下一步，只显示用户需要的任务详情、账号名称和项目名称；不讲解内部任务创建、复用、清理或选择机制。
+- 任务 UUID、`account_id`、`project_id`、原始阶段值、相对 `save_dir` 和本机登记数据只用于内部处理。
 
-## Browser links and existing login
+## 浏览器链接与已有登录
 
-- Open all browser-facing links in an external browser, including Lanhu designs, requirements documents, sign-in pages and help links. Do not use the Codex in-app browser for this tool's workflow.
-- First inspect the currently open external browsers and tabs. Reuse an already-open tab for the requested URL and read its current content without reloading it. Otherwise open the link in the current external browser, preserving its existing profile and login state.
-- If no external browser is available, launch the system default browser and open the link there. Do not assume Chrome or launch a separate automation browser/profile. If browser control cannot access the opened page, explain the limitation and request only the missing user action; do not silently fall back to the in-app browser.
-- Continue to use the Lanhu Bridge for authenticated design data and asset export. Browser selection does not authorize remote access before the task form is confirmed, or copying credentials between services.
+- 所有面向浏览器的链接，包括蓝湖、需求文档、登录和帮助页面，使用外置浏览器；本工具流程不使用 Codex 内置浏览器。
+- 先查看现有外置浏览器及标签页。目标地址已经打开时直接读取，不刷新；否则在当前浏览器打开，保留现有用户配置和登录状态。
+- 没有可用外置浏览器时，启动系统默认浏览器；不假定 Chrome，不另建自动化浏览器或用户配置。无法控制已打开页面时说明限制，只请求必要操作，不静默改用内置浏览器。
+- 认证后的设计数据和素材继续由蓝湖桥接服务读取；选择浏览器不代表可以在窗口确认前远程访问，也不授权跨服务复制凭据。
 
-## 2. Resolve the tool source
-1. Read the local `[mcp_servers.lanhu_design]` entry in `$CODEX_HOME/config.toml` when `CODEX_HOME` is set, otherwise `~/.codex/config.toml`, and use its `cwd` as the Design to Android source root. Do not infer the tool root from the Android project or an arbitrary current directory.
-2. If the MCP entry is unavailable, ask the user for the absolute path to the cloned `design-to-android` directory. Do not guess.
-3. Run local scripts with `python3 -B` from that root. Never expose Cookie values or read credential files into chat.
+## 2. 定位工具源码
 
-## 3. Environment management mode
+1. 设置了 `CODEX_HOME` 时读取 `$CODEX_HOME/config.toml`，否则读取 `~/.codex/config.toml` 中的 `[mcp_servers.lanhu_design]`；以 `cwd` 为源码根目录，不从 Android 项目或任意当前目录推测。
+2. 缺少 MCP 条目时询问克隆的 `design-to-android` 绝对路径，不猜测。
+3. 在工具根目录用 `python3 -B` 运行脚本，不回显 Cookie，不把凭据文件读入聊天。
 
-- **Status/diagnosis:** run `python3 -B scripts/design_session.py status`, inspect the `lanhu_design` MCP tool availability, and report installed Skill/MCP state. Status is read-only and must not create the sessions directory.
-- **Deep check:** run `python3 -B scripts/install_codex.py --dry-run`, `python3 -B providers/lanhu/bridge.py --self-test`, and `python3 -B -m unittest discover -s tests -v`. Do not install packages or change local configuration during diagnosis.
-- **First installation:** follow the README absolute-path onboarding instructions. Read the README and setup guide completely, inspect the plan, ask for missing paths/account details, and obtain confirmation before the first installation changes Codex configuration, installs dependencies, or updates MCP project authorization.
-- **Update after the user has pulled source:** when the user invokes `$design` to synchronize an already-updated local checkout, run the installer dry-run first. If the plan only updates this product's single installed `~/.agents/skills/design` copy and its exact `lanhu_design` MCP entry while preserving all unrelated configuration, execute the installer and validate the result. If the plan would install/upgrade packages, change project allowlists, migrate/delete data, or touch any unrelated entry, show the exact change and ask before proceeding.
-- Never run `git init`, `git status`, `git pull`, commit, push, branch, remote, deployment or other Git operations. Source synchronization is user-controlled. A request to update the local Skill/MCP does not authorize Git operations.
-- Use `scripts/import_cookie.py` and `scripts/manage_projects.py` for persistent account/project administration. A task-level switch changes only that task's selection. Change a persistent default only when the user explicitly asks.
-- Do not copy credentials, local account registries, project registries, personal paths or local Codex configuration into the repository.
+## 3. 环境管理
 
-## 4. Design development mode
+- **状态与基础诊断**：执行 `python3 -B scripts/design_session.py status`，检查 MCP 工具可用性并报告技能和服务状态。状态只读，不创建任务目录。
+- **明确要求深度检查时**：预览安装计划，再执行桥接服务自检和单元测试。诊断中不安装依赖或修改本机配置。
+- **首次安装**：完整读取 README 和使用手册，按绝对路径入口检查计划，询问缺失信息；首次改变 Codex 配置、安装依赖或更新项目授权前取得确认。
+- **用户自行更新源码后同步**：先运行安装器 `--dry-run`。若只更新本工具的单一 `~/.agents/skills/design` 副本和精确的 `lanhu_design` 条目，并保留其他配置，则执行。若涉及依赖安装/升级、允许路径变化、数据迁移/删除或无关条目，先说明准确变更并取得授权。
+- 技能本身不运行 `git init`、`git status`、`git pull`、提交、推送、切分支、远端或部署操作。源码更新由用户控制，更新本机技能/MCP 的请求不授权 Git 操作。
+- 持久账号和项目管理使用 `scripts/import_cookie.py`、`scripts/manage_projects.py`；任务切换只改变本任务，永久默认值仅在用户明确要求时修改。
+- 不把凭据、账号或项目登记、个人路径和本机 Codex 配置复制进仓库。
 
-1. Accept only HTTPS URLs on lanhuapp.com / lanhu.com and their subdomains. Other platforms stop without remote or Android access.
-2. Restore the task already identified in this conversation. Otherwise list active sessions and inspect their metadata. Resume the sole task with design inputs; if several distinct tasks exist, ask using readable group/page/account/project labels. Never choose real tasks by recency alone or expose internal identifiers.
-3. Reuse matching empty drafts with `start --reuse-empty` and exact account/project/WebP/quality settings. Only explicit new-task requests use plain `start`. Preserve existing duplicate/expiry/nonempty-task safety behavior. Do not create a second empty draft for the current task.
-4. Open `python3 -B scripts/design_form.py --session-id <current-session-id>` from the configured tool root. Keep the tool call running while the window waits. A yielded shell session is still running: poll it in the same turn, do not end the conversation to await a second chat message. Allow up to 900 seconds for user input. Do not use --preview in normal work.
-5. The window hides account selection and reuses the task/saved/unambiguous default account; Android 项目(必填), an editable combo box with a single-choice list of configured projects; selecting an item fills that project's saved non-secret settings once, and all fields remain manually editable; 根目录(必填), manually entered absolute path; 图片输出目录(必填), entered as a project-relative suffix such as /app/src/main/res/drawable-xxhdpi independent of root edits; 当前项目设计图链接(必填); 需求文档地址(必填，位于分组名称上方，任意平台的无凭据 HTTPS 文档链接); 分组名称(必填); 页面图片名称(选填，为空则范围是整个分组); WebP toggle and a 0–100 integer slider with percent display (new-task defaults true/100). The quality row has no required marker and is visible only while conversion is checked; hiding it preserves its value. Hints are examples, not submitted values. The masked Cookie field is required when no credentials have been saved for the resolved account; otherwise it is optional and blank reuses saved credentials. First use may create the local default account only after valid confirmation. The window includes a 如何获取 Cookie help button. It is never prefilled, echoed, returned, logged or stored in task/default files; blank reuses existing credentials. Invalid Cookie remains a field error; preview never writes it. Successful submissions are remembered per registered project in form-defaults.json (project_profiles), together with the last used settings; project_name is an editable display name, never a registry rename or authorization change; an existing nonempty task takes precedence. Existing credentials change only when the user submits a nonempty Cookie; persistent project defaults are unchanged. Image suffix is saved with the task so separate tasks retain their destinations.
-6. Manual roots must map to one registered, allowlisted project. The window never registers a path or modifies the allowlist. Joining root and suffix must stay inside that root after symlink resolution. Invalid fields remain editable in the same window; no output directory is created.
-7. On accepted + inputs_confirmed=true, reuse the returned account_id, task_session_id, project_id, design_url, requirements_url, group_name, board_name, image_output_subpath and save_dir. Local validation and atomic confirmation have already completed; do not ask for a separate summary confirmation. If preview=true or any other status is returned, stop without remote reads or Android inspection. Cancellation preserves the draft.
-8. Only after successful confirmation, call lanhu_auth_status and include the current task_session_id and selected account_id on every remote call. Use lanhu_get_screens to verify the exact group and optional page. A blank page means the selected group, never the entire project. If group membership cannot be verified from source data, stop and explain; never infer it from board ordering or a similar name. Enumerate verified group pages before implementation. No real design/Android work is authorized by diagnostic previews.
-9. After confirmation read [版本、需求文档与增量开发](references/version-scope.md) and follow it for document reads, verified scope, existing-page audits, minimal cross-page navigation, per-page progress and validation. Old tasks missing requirements_url must reopen the same form before remote access. A nonempty page selects exactly one board; a blank page develops the verified group incrementally, preserving completed work.
-10. After confirmation inspect applicable Android AGENTS/development guides and actual architecture. Export only needed real assets using returned project_id/save_dir and explicit WebP settings. Preserve both transport safety gates and path checks. 开发完成后记录 implemented 并结束任务。默认不运行构建、Gradle、Lint、测试、安装、真机或模拟器操作、截图比较等后续验证；只有用户另行明确要求时才执行，不声称未执行的验证通过。
+## 4. 设计开发
+
+1. 设计链接只接受 `lanhuapp.com`、`lanhu.com` 及其子域名上的 HTTPS 地址。其他平台停止，不读取远程设计或 Android 源码。
+2. 优先恢复当前对话已经确定的任务；否则列出活动任务并查看非秘密元数据。只有一项已有设计输入的任务时恢复；存在多项时，使用分组、页面、账号名称和项目名称询问，不按最近更新时间猜选，也不展示内部标识。
+3. 空白草稿使用 `start --reuse-empty`，账号、项目、WebP 开关和质量必须准确匹配。只有明确新建任务时才使用普通 `start`。保留现有重复草稿、过期和非空任务保护，不为当前任务重复创建空草稿。
+4. 从配置指向的工具根目录运行 `python3 -B scripts/design_form.py --session-id <当前任务标识>`。窗口等待期间保持调用运行；命令返回运行中标识时，在同一轮继续轮询，不结束对话等待第二条聊天消息。最多等待 900 秒，正常工作不使用 `--preview`。
+5. 窗口隐藏账号选择，沿用当前任务、已保存设置或唯一明确默认账号。Android 项目为可编辑的单选组合框，选择后仅填充一次该项目已保存的非秘密配置，各字段仍可手动修改。根目录为必填绝对路径；图片输出目录为必填相对后缀，例如 `/app/src/main/res/drawable-xxhdpi`，不随根目录编辑改变。蓝湖链接、需求文档链接、分组名称必填；需求链接位于分组上方，允许任意平台的无凭据 HTTPS 文档。页面名称选填，留空表示整个指定分组。新任务 WebP 默认开启、质量 100；质量为 0–100 整数滑块并显示百分比，仅开启转换时显示，隐藏时保留值，不标必填。所有输入提示只是示例，不能作为提交值。尚无凭据时隐藏 Cookie 输入框必填；已有凭据时选填，留空复用。首次有效确认后才允许创建本机默认账号。窗口提供“如何获取 Cookie”；不回填、回显、返回或记录 Cookie，不保存到任务和默认配置。无效 Cookie 留在窗口报错，预览不写入。成功提交按登记项目保存到 `form-defaults.json` 的 `project_profiles`，同时记住上次设置；`project_name` 仅是可编辑显示名，不重命名登记或改变授权。已有非空任务优先；只有非空 Cookie 才更新凭据，项目永久默认值不变。图片后缀随任务保存，各任务独立。
+6. 手动根目录必须对应一个已登记且在允许列表中的项目。窗口不登记路径、不修改授权；解析符号链接后，根目录与图片后缀拼接结果必须仍在项目内。字段无效时在同窗修正，不创建输出目录。
+7. 仅在返回 `accepted` 且 `inputs_confirmed=true` 后继续，直接沿用返回的 `account_id`、`task_session_id`、`project_id`、`design_url`、`requirements_url`、`group_name`、`board_name`、`image_output_subpath` 和 `save_dir`。本地校验及原子确认已完成，不再要求聊天确认。`preview=true`、取消、关闭、超时、不可用或其他未接受结果均停止，不读取远程设计或 Android 源码；取消保留草稿。不得修改权限或全局配置强制启动窗口。
+8. 确认成功后才调用 `lanhu_auth_status`；所有远程调用同时传当前任务和所选账号。用 `lanhu_get_screens` 核实真实分组归属及可选页面。页面留空只代表该分组，不是整个项目；无法从源数据证明归属时停止说明，不按画板顺序或相似名称推断。实施前列出已核实页面；预览不授权实际开发。
+9. 确认后读取版本范围文档、目标 Android 项目适用规则、开发指南和实际架构，核对已有实现，只导出必要真实素材，保持两种传输的任务检查和路径检查。开发完成记录 `implemented` 并结束；默认不运行构建、Gradle、Lint、测试、安装、真机、模拟器或截图比较，只有用户另行明确要求时执行，不虚报验证通过。
+
+确认后还须读取[版本、需求文档与增量开发](references/version-scope.md)，据此读取需求、核实范围、检查已有页面、补最小导航并记录进度。旧任务缺少 `requirements_url` 时，先重开同一配置窗口补齐。页面名非空时只选一张准确画板；留空时增量完成已核实分组，保留已有成果。
 
 ## 所有项目统一取图标准
 
-Read [统一 Android 标注与切图标准](references/android-export.md) before annotations, assets or Android implementation. All projects use Android 375×812 dp reference viewport, PNG, xxhdpi (3×), no PNG compression/quantization, then optional WebP at the confirmed quality. Use explicit android_dp once and preserve source values. This is fixed product behavior, not another per-task confirmation.
+读取标注、素材或实现 Android 前，先阅读[统一 Android 标注与切图标准](references/android-export.md)。所有项目固定采用 Android 375×812 dp 参考视口、PNG、xxhdpi（三倍）、不压缩不减色；之后按已确认的质量选择是否转 WebP。保留源值，直接使用已经换算一次的 `android_dp`，不得重复换算。该标准不增加逐任务确认。
 
-## 5. Session and safety rules
+## 5. 任务与安全
 
-- Account, Android project, design URL, requirements URL, group, board, WebP choice, quality and progress are isolated per task. Every remote Lanhu call must include the current `task_session_id` and selected `account_id`; the Bridge enforces this for both MCP and legacy WebCodex transports. These identifiers are internal transport fields and must never be displayed in normal user-facing task prompts or summaries.
-- New tasks default to WebP enabled and quality 100. These are per-task initial values, not permanent preferences.
-- Task files live under `~/.design-to-android/sessions/` with directory mode 700 and file mode 600. They contain non-secret task metadata only.
-- Do not store Cookie, Token, passwords, authorization headers or other secrets in task-session files. The helper rejects non-Lanhu and credential-like URL parameters.
-- The image input is a project-relative suffix (leading / is a UI convention). Persist the suffix with the task and remember successful form inputs locally. Never store a second absolute image path or credentials. Export revalidates containment and allowlist.
-- Do not modify Android business repositories, installed Skills, Codex/MCP configuration, packages or persistent defaults except through the corresponding authorized management workflow.
-- Do not commit, push, switch branches, deploy or initialize Git.
+- 账号、项目、设计和需求链接、分组、页面、WebP 参数及进度均按任务隔离。两种传输的每次远程调用都要求当前 `task_session_id` 和所选 `account_id`；内部标识不出现在正常用户提示或总结中。
+- 新任务 WebP 默认开启、质量 100，只是本次初始值，不是永久偏好。
+- 任务位于 `~/.design-to-android/sessions/`，目录权限 700、文件权限 600，仅保存非秘密元数据。
+- 不保存 Cookie、Token、密码或认证请求头；链接检查拒绝非蓝湖设计地址和含凭据的参数。
+- 图片输入是相对后缀，开头 `/` 仅为界面约定；随任务保存并在本机记住成功输入，不保存第二份绝对图片路径或凭据。导出再次校验允许列表和路径归属。
+- 不在对应授权流程外修改 Android 业务仓库、安装技能、Codex/MCP 配置、依赖或永久默认值。
+- 默认按有切图权限执行，仅真实拒绝时提示；不额外询问权限，不绕过平台访问限制。
+- 不提交、不推送、不切分支、不部署、不初始化 Git。
