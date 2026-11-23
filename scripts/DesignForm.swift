@@ -8,12 +8,19 @@ func emit(_ value: [String: Any]) {
     fflush(stdout)
 }
 
-final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate, NSComboBoxDelegate {
+final class FlippedProjectList: NSView {
+    override var isFlipped: Bool { true }
+}
+
+final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let config: [String: Any]
     var window: NSWindow!
     let cookie = NSSecureTextField()
     let cookieLabel = NSTextField(labelWithString: "")
-    let androidProject = NSComboBox()
+    let androidProject = NSTextField()
+    let projectSelector = NSView()
+    let projectPicker = NSButton(title: "▾", target: nil, action: nil)
+    var projectPopover: NSPopover?
     let project = NSTextField()
     let output = NSTextField()
     let url = NSTextField()
@@ -30,8 +37,11 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCom
     var pending = false
     var finished = false
     var selectedValues: [String: Any] = [:]
-    var projects: [[String: Any]] { config["projects"] as? [[String: Any]] ?? [] }
-    init(_ config: [String: Any]) { self.config = config }
+    var projects: [[String: Any]]
+    init(_ config: [String: Any]) {
+        self.config = config
+        self.projects = config["projects"] as? [[String: Any]] ?? []
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let appMenu = NSMenu()
@@ -89,16 +99,19 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCom
         cookie.placeholderString = needsCookie ? "请填写蓝湖请求 Cookie；内容隐藏" : "仅需更新时填写；内容隐藏，不回填"
         cookie.toolTip = "填写后点击确认开始，将保存本机蓝湖凭据。不会进入聊天、配置记录或日志。"
         view.addSubview(cookie)
-        androidProject.isEditable = true
-        androidProject.completes = false
-        androidProject.delegate = self
         androidProject.placeholderString = "选择已配置项目或输入项目名称"
-        androidProject.addItems(withObjectValues: projects.map {
-            let values = $0["values"] as? [String: Any] ?? [:]
-            return values["project_name"] as? String ?? $0["id"] as? String ?? ""
-        })
+        androidProject.usesSingleLineMode = true
+        androidProject.cell?.isScrollable = true
         androidProject.stringValue = defaults["project_name"] as? String ?? ""
-        row("Android 项目(必填)", androidProject, 625)
+        androidProject.frame = NSRect(x: 0, y: 0, width: 752, height: 30)
+        projectSelector.addSubview(androidProject)
+        projectPicker.frame = NSRect(x: 752, y: 0, width: 32, height: 30)
+        projectPicker.bezelStyle = .rounded
+        projectPicker.toolTip = "查看已保存项目，点击每条右侧的 × 可删除配置"
+        projectPicker.target = self
+        projectPicker.action = #selector(showProjects)
+        projectSelector.addSubview(projectPicker)
+        row("Android 项目(必填)", projectSelector, 625)
         row("根目录(必填)", project, 568)
         row("图片输出目录(必填)", output, 511)
         project.placeholderString = "/Users/yourname/Android/your-project"
@@ -191,9 +204,65 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCom
             "07_board_name": board.stringValue
         ]])
     }
-    func comboBoxSelectionDidChange(_ notification: Notification) {
-        let index = androidProject.indexOfSelectedItem
+    @objc func showProjects() {
+        guard !pending else { return }
+        if projectPopover?.isShown == true {
+            projectPopover?.close()
+            projectPopover = nil
+            return
+        }
+        if projects.isEmpty {
+            error.stringValue = "尚未保存 Android 项目，可以直接输入项目名称和根目录。"
+            return
+        }
+        let rowHeight: CGFloat = 38
+        let width: CGFloat = 784
+        let document = FlippedProjectList(frame: NSRect(x: 0, y: 0, width: width,
+                                                       height: rowHeight * CGFloat(projects.count)))
+        for (index, entry) in projects.enumerated() {
+            let values = entry["values"] as? [String: Any] ?? [:]
+            let name = values["project_name"] as? String ?? entry["id"] as? String ?? ""
+            let root = entry["root"] as? String ?? ""
+            let item = NSView(frame: NSRect(x: 0, y: CGFloat(index) * rowHeight,
+                                            width: width, height: rowHeight))
+            let choice = NSButton(title: name + "  —  " + root, target: self,
+                                  action: #selector(projectChosen(_:)))
+            choice.tag = index
+            choice.isBordered = false
+            choice.alignment = .left
+            choice.font = .systemFont(ofSize: 13)
+            choice.toolTip = root
+            choice.frame = NSRect(x: 12, y: 3, width: width - 64, height: 32)
+            item.addSubview(choice)
+            let remove = NSButton(title: "×", target: self, action: #selector(projectRemoveRequested(_:)))
+            remove.tag = index
+            remove.bezelStyle = .rounded
+            remove.isEnabled = config["preview"] as? Bool != true
+            remove.toolTip = "删除「" + name + "」的本机项目登记和已保存配置"
+            remove.frame = NSRect(x: width - 44, y: 5, width: 32, height: 28)
+            item.addSubview(remove)
+            document.addSubview(item)
+        }
+        let visibleHeight = min(CGFloat(projects.count) * rowHeight, rowHeight * 7)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: visibleHeight))
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = projects.count > 7
+        scroll.documentView = document
+        let content = NSViewController()
+        content.view = scroll
+        let popup = NSPopover()
+        popup.behavior = .transient
+        popup.contentViewController = content
+        popup.contentSize = NSSize(width: width, height: visibleHeight)
+        projectPopover = popup
+        popup.show(relativeTo: projectSelector.bounds, of: projectSelector, preferredEdge: .minY)
+    }
+
+    @objc func projectChosen(_ sender: NSButton) {
+        let index = sender.tag
         guard projects.indices.contains(index), let values = projects[index]["values"] as? [String: Any] else { return }
+        projectPopover?.close()
+        projectPopover = nil
         selectedValues = values
         androidProject.stringValue = values["project_name"] as? String ?? ""
         project.stringValue = values["project_root"] as? String ?? ""
@@ -212,6 +281,57 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCom
         cookie.placeholderString = needsCookie ? "请填写蓝湖请求 Cookie；内容隐藏" : "仅需更新时填写；内容隐藏，不回填"
         error.stringValue = ""
     }
+
+    @objc func projectRemoveRequested(_ sender: NSButton) {
+        guard !pending, projects.indices.contains(sender.tag) else { return }
+        let item = projects[sender.tag]
+        guard let identifier = item["id"] as? String,
+              let root = item["root"] as? String else { return }
+        let values = item["values"] as? [String: Any] ?? [:]
+        let name = values["project_name"] as? String ?? identifier
+        projectPopover?.close()
+        projectPopover = nil
+        let alert = NSAlert()
+        alert.messageText = "删除已保存项目「" + name + "」？"
+        alert.informativeText = "只会删除本工具的项目登记、保存的表单配置及对应目录授权，不会删除 Android 工程、图片或其他项目的配置。"
+        alert.addButton(withTitle: "删除配置")
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self = self, !self.pending else { return }
+            self.pending = true
+            self.submit.isEnabled = false
+            self.cancel.isEnabled = false
+            self.projectPicker.isEnabled = false
+            self.error.stringValue = "正在删除本机项目配置…"
+            emit(["action": "remove_project", "project_id": identifier, "project_root": root])
+        }
+    }
+
+    func completeProjectRemoval(_ response: [String: Any]) {
+        pending = false
+        submit.isEnabled = true
+        cancel.isEnabled = true
+        projectPicker.isEnabled = true
+        guard let identifier = response["project_id"] as? String,
+              let index = projects.firstIndex(where: { $0["id"] as? String == identifier }) else { return }
+        let removed = projects.remove(at: index)
+        let oldRoot = removed["root"] as? String ?? ""
+        let chosen = selectedValues["project_id"] as? String == identifier ||
+                     (!oldRoot.isEmpty && project.stringValue == oldRoot)
+        if chosen {
+            selectedValues.removeValue(forKey: "project_id")
+            androidProject.stringValue = ""
+            project.stringValue = ""
+            output.stringValue = ""
+            url.stringValue = ""
+            requirements.stringValue = ""
+            group.stringValue = ""
+            board.stringValue = ""
+        }
+        error.stringValue = response["warning"] as? String ?? "项目配置已删除；Android 工程与图片均保留。"
+        if !projects.isEmpty { showProjects() }
+    }
+
     @objc func qualityChanged() {
         quality.doubleValue = quality.doubleValue.rounded()
         qualityPercent.stringValue = "\(quality.integerValue)%"
@@ -230,10 +350,16 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate, NSCom
         alert.beginSheetModal(for: window)
     }
     func received(_ response: [String: Any]) {
-        if response["status"] as? String == "accepted" { finish(); return }
+        let status = response["status"] as? String ?? ""
+        if status == "accepted" { finish(); return }
+        if status == "project_removed" {
+            completeProjectRemoval(response)
+            return
+        }
         pending = false
         submit.isEnabled = true
         cancel.isEnabled = true
+        projectPicker.isEnabled = true
         let errors = response["errors"] as? [String] ?? ["本地校验失败，请检查配置后重试。"]
         error.stringValue = errors.joined(separator: "\n")
     }

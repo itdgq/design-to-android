@@ -91,6 +91,18 @@ class DesignConfigTests(unittest.TestCase):
         CONFIG.register_android_project("android", root)
         with self.assertRaises(ValueError):
             CONFIG.remove_android_project("android")
+    def test_explicit_default_removal_chooses_surviving_default(self):
+        first = self.home / "project-first"
+        second = self.home / "project-second"
+        first.mkdir()
+        second.mkdir()
+        CONFIG.register_android_project("project_first", first)
+        CONFIG.register_android_project("project_second", second)
+        CONFIG.remove_android_project("project_first", allow_default=True)
+        self.assertEqual(CONFIG.default_android_project(), "project_second")
+        CONFIG.remove_android_project("project_second", allow_default=True)
+        self.assertIsNone(CONFIG.default_android_project())
+        self.assertTrue(first.is_dir() and second.is_dir())
 
 
 if __name__ == "__main__":

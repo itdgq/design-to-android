@@ -22,7 +22,9 @@ class DesignFormTests(unittest.TestCase):
         self.root.mkdir()
         self.config = self.home / "codex/config.toml"
         self.config.parent.mkdir()
-        self.config.write_text('[mcp_servers.lanhu_design]\nenv = { LANHU_ALLOWED_PROJECT_ROOTS = '
+        self.mcp_header = ('[mcp_servers.lanhu_design]\nargs = '
+                           + json.dumps([str(form.ROOT / 'providers/lanhu/bridge.py')]) + '\n')
+        self.config.write_text(self.mcp_header + 'env = { LANHU_ALLOWED_PROJECT_ROOTS = '
                                + json.dumps(str(self.root)) + ' }\n')
         os.environ["LANHU_ALLOWED_PROJECT_ROOTS"] = str(self.root)
         (self.home / "legacy-cookie").write_text("测试占位，不读取内容")
@@ -84,7 +86,7 @@ class DesignFormTests(unittest.TestCase):
             ("08_requirements_url", "http://docs.example.com/version"),
             ("08_requirements_url", "https://docs.example.com/?token=secret"),
             ("account_id", "missing"),
-            ("01_android_project_root", str(self.home)),
+            ("01_android_project_root", str(self.home / "missing-project")),
         ]
         for key, value in changes:
             with self.subTest(field=key):
@@ -102,6 +104,7 @@ class DesignFormTests(unittest.TestCase):
         (self.root / "link").symlink_to(outside)
         content = {**self.content, "02_image_output_path": "/link/images"}
         self.assertEqual(form.validate_submission(content, self.snapshot)["status"], "invalid_submission")
+        self.config.write_text(self.mcp_header + 'env = { LANHU_ALLOWED_PROJECT_ROOTS = "" }\n')
         with patch.dict(os.environ, {"LANHU_ALLOWED_PROJECT_ROOTS": ""}):
             self.assertEqual(form.validate_submission(self.content, self.snapshot)["status"], "invalid_submission")
         self.assertEqual(self.original, self.session_file.read_bytes())
@@ -126,7 +129,7 @@ class DesignFormTests(unittest.TestCase):
     def test_allowlist_read_is_scoped_and_supports_env_table(self):
         self.assertEqual(form.configured_allowlist(), str(self.root))
         self.config.write_text('[mcp_servers.other]\nenv = { LANHU_ALLOWED_PROJECT_ROOTS = "/wrong" }\n'
-                               '[mcp_servers.lanhu_design.env]\nLANHU_ALLOWED_PROJECT_ROOTS = '
+                               + self.mcp_header + '[mcp_servers.lanhu_design.env]\nLANHU_ALLOWED_PROJECT_ROOTS = '
                                + json.dumps(str(self.root)) + '\n')
         self.assertEqual(form.configured_allowlist(), str(self.root))
         self.config.write_text('[mcp_servers.other]\nenv = { LANHU_ALLOWED_PROJECT_ROOTS = "/wrong" }\n')
@@ -274,6 +277,8 @@ class DesignFormTests(unittest.TestCase):
         other_root.mkdir()
         form.design_config.register_android_project("android_b", other_root)
         os.environ["LANHU_ALLOWED_PROJECT_ROOTS"] = os.pathsep.join((str(self.root), str(other_root)))
+        self.config.write_text(self.mcp_header + "env = { LANHU_ALLOWED_PROJECT_ROOTS = "
+                               + json.dumps(os.environ["LANHU_ALLOWED_PROJECT_ROOTS"]) + " }\n")
         next_task = form.design_session.create_session()
         b = {**self.content, "project_name": "鲸鱼畅听", "01_android_project_root": str(other_root),
              "02_image_output_path": "/assets/b", "05_design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=b",
@@ -309,6 +314,138 @@ class DesignFormTests(unittest.TestCase):
         profile = form.load_project_profiles()["android"]
         self.assertEqual(profile["project_name"], "手动改名")
         self.assertEqual(profile["group_name"], "手动改组")
+
+    def test_new_project_is_registered_on_confirm_and_listed_on_reopen(self):
+        new_root = self.home / "haimachangting"
+        new_root.mkdir()
+        new_session = form.design_session.create_session()
+        content = {**self.content, "project_name": "海马畅听", "01_android_project_root": str(new_root)}
+        before = self.config.read_bytes()
+        preview = form.validate_submission(content, new_session, preview=True)
+        self.assertEqual(preview["status"], "accepted")
+        self.assertEqual(before, self.config.read_bytes())
+        self.assertEqual(len(form.design_config.load_android_projects()), 1)
+        self.assertEqual(form.design_session.show_session(new_session["session_id"])["stage"], "selecting")
+        result = form.validate_submission(content, new_session)
+        self.assertEqual(result["status"], "accepted")
+        self.assertTrue(result["project_registered"])
+        self.assertEqual(result["project_id"], "haimachangting")
+        projects = form.design_config.load_android_projects()
+        self.assertEqual(len(projects), 2)
+        self.assertTrue(next(item for item in projects if item["project_id"] == "android")["is_default"])
+        self.assertIn(str(new_root), form.configured_allowlist())
+        next_task = form.design_session.create_session()
+        _, payload = form.prepare_form(next_task["session_id"])
+        self.assertEqual(next(item for item in payload["projects"] if item["id"] == "haimachangting")["values"]["project_name"], "海马畅听")
+        self.assertFalse((new_root / "app").exists())
+
+    def test_new_project_invalid_input_and_stale_session_have_no_registration(self):
+        new_root = self.home / "new-android"
+        new_root.mkdir()
+        new_session = form.design_session.create_session()
+        content = {**self.content, "project_name": "新项目", "01_android_project_root": str(new_root)}
+        before = self.config.read_bytes()
+        invalid = form.validate_submission({**content, "08_requirements_url": ""}, new_session)
+        self.assertEqual(invalid["status"], "invalid_submission")
+        self.assertEqual(before, self.config.read_bytes())
+        self.assertEqual(len(form.design_config.load_android_projects()), 1)
+        form.design_session.update_session(new_session["session_id"], {"webp_quality": 50})
+        stale = form.validate_submission(content, new_session)
+        self.assertEqual(stale["status"], "invalid_submission")
+        self.assertEqual(before, self.config.read_bytes())
+        self.assertEqual(len(form.design_config.load_android_projects()), 1)
+
+    def test_remove_saved_project_clears_only_its_settings_and_allowlist(self):
+        other = self.home / "haimachangting"
+        other.mkdir()
+        form.design_config.register_android_project("haimachangting", other)
+        allowed = os.pathsep.join((str(self.root), str(other)))
+        self.config.write_text(self.mcp_header + 'env = { LANHU_ALLOWED_PROJECT_ROOTS = '
+                               + json.dumps(allowed) + ' }\n')
+        self.assertEqual(form.validate_submission(self.content, self.snapshot)["status"], "accepted")
+        other_task = form.design_session.create_session()
+        content = {**self.content, "project_name": "海马畅听",
+                   "01_android_project_root": str(other), "06_group_name": "海马分组"}
+        self.assertEqual(form.validate_submission(content, other_task)["status"], "accepted")
+        self.assertEqual(form.load_preferences()["project_id"], "haimachangting")
+        removal_task = form.design_session.create_session()
+        deleted = form.remove_saved_project("haimachangting", str(other), removal_task)
+        self.assertEqual(deleted["status"], "project_removed")
+        self.assertEqual([x["project_id"] for x in form.design_config.load_android_projects()], ["android"])
+        self.assertEqual(form.configured_allowlist(), str(self.root))
+        self.assertTrue(self.root.is_dir())
+        self.assertTrue(other.is_dir())
+        self.assertFalse((other / "app").exists())
+        self.assertNotIn("haimachangting", form.load_project_profiles())
+        self.assertEqual(form.load_project_profiles()["android"]["project_name"], "项目 A")
+        self.assertEqual(form.load_preferences()["project_id"], "android")
+        self.assertEqual(form.design_session.show_session(removal_task["session_id"])["stage"], "selecting")
+
+    def test_remove_default_project_keeps_other_project_and_fallback(self):
+        other = self.home / "another"
+        other.mkdir()
+        form.design_config.register_android_project("another", other)
+        allowed = os.pathsep.join((str(self.root), str(other)))
+        self.config.write_text(self.mcp_header + 'env = { LANHU_ALLOWED_PROJECT_ROOTS = '
+                               + json.dumps(allowed) + ' }\n')
+        deleted = form.remove_saved_project("android", str(self.root), self.snapshot)
+        self.assertEqual(deleted["status"], "project_removed")
+        self.assertEqual(form.design_config.default_android_project(), "another")
+        self.assertEqual(form.configured_allowlist(), str(other))
+        self.assertTrue(self.root.is_dir())
+        self.assertTrue(other.is_dir())
+
+    def test_remove_rejects_preview_wrong_root_and_stale_session(self):
+        other = self.home / "another"
+        other.mkdir()
+        form.design_config.register_android_project("another", other)
+        allowed = os.pathsep.join((str(self.root), str(other)))
+        self.config.write_text(self.mcp_header + 'env = { LANHU_ALLOWED_PROJECT_ROOTS = '
+                               + json.dumps(allowed) + ' }\n')
+        original = self.config.read_bytes()
+        self.assertEqual(form.remove_saved_project("another", str(other), self.snapshot, preview=True)["status"], "invalid_submission")
+        self.assertEqual(form.remove_saved_project("another", str(self.root), self.snapshot)["status"], "invalid_submission")
+        form.design_session.update_session(self.snapshot["session_id"], {"webp_quality": 90})
+        self.assertEqual(form.remove_saved_project("another", str(other), self.snapshot)["status"], "invalid_submission")
+        self.assertEqual(original, self.config.read_bytes())
+        self.assertEqual(len(form.design_config.load_android_projects()), 2)
+
+    def test_popup_remove_roundtrip_does_not_confirm_session(self):
+        other = self.home / "remove-me"
+        other.mkdir()
+        form.design_config.register_android_project("remove_me", other)
+        self.config.write_text(self.mcp_header + 'env = { LANHU_ALLOWED_PROJECT_ROOTS = '
+                               + json.dumps(os.pathsep.join((str(self.root), str(other)))) + ' }\n')
+        helper = self.pipe_helper(
+            "print(json.dumps({'action':'remove_project','project_id':'remove_me','project_root':config['root']}),flush=True)\n"
+            "assert json.loads(input())['status']=='project_removed'\n"
+            "print(json.dumps({'action':'cancel'}),flush=True)\n")
+        with patch.object(form, "build_helper", return_value=helper), patch.object(form.sys, "platform", "darwin"):
+            result = form.run_window({"root": str(other)}, lambda _: self.fail("不应提交"),
+                timeout=5, on_remove_project=lambda project_id, root:
+                    form.remove_saved_project(project_id, root, self.snapshot))
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(self.original, self.session_file.read_bytes())
+        self.assertEqual(form.configured_allowlist(), str(self.root))
+        self.assertTrue(other.is_dir())
+
+    def test_shared_project_root_keeps_authorization_until_last_registration(self):
+        form.design_config.register_android_project("same_root", self.root)
+        deleted = form.remove_saved_project("same_root", str(self.root), self.snapshot)
+        self.assertEqual(deleted["status"], "project_removed")
+        self.assertEqual(form.configured_allowlist(), str(self.root))
+        self.assertEqual([item["project_id"] for item in form.design_config.load_android_projects()], ["android"])
+
+    def test_registered_project_without_current_authorization_still_visible_to_delete(self):
+        other = self.home / "unauthorized"
+        other.mkdir()
+        form.design_config.register_android_project("unauthorized", other)
+        _, payload = form.prepare_form(self.snapshot["session_id"])
+        self.assertIn("unauthorized", {item["id"] for item in payload["projects"]})
+        deleted = form.remove_saved_project("unauthorized", str(other), self.snapshot)
+        self.assertEqual(deleted["status"], "project_removed")
+        self.assertEqual(form.configured_allowlist(), str(self.root))
+        self.assertTrue(other.is_dir())
 
     def test_legacy_preferences_are_project_options_without_migration_writes(self):
         legacy = {"project_id": "android", "project_root": str(self.root), "design_url": self.content["05_design_url"],

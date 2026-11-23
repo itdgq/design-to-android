@@ -394,7 +394,7 @@ def create_session(
     return show_session(session_id)
 
 
-def update_session(session_id, updates, *, confirm_inputs=False, expected_session=None, before_confirm=None, creating_account=False):
+def update_session(session_id, updates, *, confirm_inputs=False, expected_session=None, before_confirm=None, creating_account=False, creating_project=False):
     changes = {}
     for field, value in updates.items():
         if field not in SESSION_FIELDS or value is None:
@@ -405,7 +405,10 @@ def update_session(session_id, updates, *, confirm_inputs=False, expected_sessio
             else:
                 _registered_account(value)
         elif field == "project_id":
-            _registered_project(value)
+            if creating_project and confirm_inputs and before_confirm is not None:
+                design_config.validate_project_id(value)
+            else:
+                _registered_project(value)
         elif field == "project_name":
             if not isinstance(value, str) or not value.strip() or len(value.strip()) > 80 or any(c in value for c in "\r\n\t"):
                 raise ValueError("Android 项目名称必须为不超过80字的单行文本。")
@@ -469,9 +472,9 @@ def update_session(session_id, updates, *, confirm_inputs=False, expected_sessio
         if confirm_inputs and before_confirm is not None:
             before_confirm()
             _registered_account(session["account_id"])
+            _registered_project(session["project_id"])
         _write_session(directory, session)
     return show_session(session_id)
-
 
 PAGE_STATUSES = ("pending", "in_progress", "partial", "existing", "implemented", "validated", "blocked", "reference")
 

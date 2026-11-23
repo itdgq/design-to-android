@@ -142,6 +142,15 @@ class LanhuParsingTests(unittest.TestCase):
         self.assertEqual(assets[0]["layer_path"], "页面/Logo")
         self.assertNotIn("download_url", bridge._public_asset_metadata(assets[0]))
 
+    def test_chinese_layer_names_are_transliterated_without_hashes(self):
+        self.assertEqual(bridge._safe_asset_name("ic_balance", "id-1", "webp"), "ic_balance.webp")
+        self.assertEqual(bridge._safe_asset_name("", "a-b-c-def012", "webp"), "lanhu_abcdef012.webp")
+        if bridge.sys.platform == "darwin":
+            self.assertEqual(bridge._safe_asset_name("支付成功", "some-id", "webp"),
+                             "zhi_fu_cheng_gong.webp")
+            self.assertEqual(bridge._safe_asset_name("ic_微信", "some-id", "webp"),
+                             "ic_wei_xin.webp")
+
     def test_source_format_detection(self):
         self.assertEqual(bridge._detect_extension(b"\x89PNG\r\n\x1a\nrest", "webp"), "png")
         self.assertEqual(bridge._detect_extension(b"RIFF0000WEBPdata", "png"), "webp")
@@ -154,9 +163,10 @@ class OutputPathTests(unittest.TestCase):
             previous = os.environ.get("LANHU_ALLOWED_PROJECT_ROOTS")
             os.environ["LANHU_ALLOWED_PROJECT_ROOTS"] = root
             try:
-                self.assertEqual(bridge._allowed_project_root(root), os.path.realpath(root))
-                with self.assertRaises(bridge.BridgeError):
-                    bridge._allowed_project_root(os.path.dirname(root))
+                with patch.object(bridge.design_config, "installed_lanhu_mcp_allowlist", side_effect=ValueError("fixture uses env")):
+                    self.assertEqual(bridge._allowed_project_root(root), os.path.realpath(root))
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge._allowed_project_root(os.path.dirname(root))
             finally:
                 if previous is None:
                     os.environ.pop("LANHU_ALLOWED_PROJECT_ROOTS", None)

@@ -23,6 +23,28 @@ def accounts_file():
 def projects_file():
     return design_home() / "projects" / "projects.json"
 
+def installed_lanhu_mcp_allowlist():
+    """读取本工具所属的 lanhu_design MCP 实时目录授权；不读取其他 MCP 配置。"""
+    home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    blocks = re.findall(r"(?ms)^\[([^\]\n]+)\]\s*\n(.*?)(?=^\[|\Z)", text)
+    service = [body for name, body in blocks if name.strip() == "mcp_servers.lanhu_design"]
+    expected_bridge = str(Path(__file__).resolve().parent / "providers" / "lanhu" / "bridge.py")
+    if len(service) != 1 or expected_bridge not in service[0]:
+        raise ValueError("无法确认本机 lanhu_design MCP 属于当前工具，拒绝修改项目授权。")
+    values = []
+    for name, body in blocks:
+        if name.strip() not in ("mcp_servers.lanhu_design", "mcp_servers.lanhu_design.env"):
+            continue
+        pattern = r'''(?:"LANHU_ALLOWED_PROJECT_ROOTS"|LANHU_ALLOWED_PROJECT_ROOTS)\s*=\s*("(?:[^"\\]|\\.)*"|'[^'\n]*')'''
+        for match in re.finditer(pattern, body):
+            raw = match.group(1)
+            values.append(json.loads(raw) if raw.startswith('"') else raw[1:-1])
+    if len(values) != 1:
+        raise ValueError("无法唯一读取蓝湖 MCP 的项目允许路径，未修改配置。")
+    return values[0]
+
+
 
 def legacy_cookie_file():
     configured = os.environ.get("LANHU_COOKIE_FILE")
@@ -282,7 +304,7 @@ def set_default_android_project(project_id):
     _write_json(projects_file(), data)
 
 
-def remove_android_project(project_id):
+def remove_android_project(project_id, *, allow_default=False):
     project_id = validate_project_id(project_id)
     path = projects_file()
     data = _read_json(path, {"version": 1, "default_project": None, "projects": {}})
@@ -290,7 +312,9 @@ def remove_android_project(project_id):
     if project_id not in projects:
         raise ValueError("未登记 Android 项目：%s" % project_id)
     if data.get("default_project") == project_id:
-        raise ValueError("当前默认项目不能直接删除，请先切换默认项目。")
+        if not allow_default:
+            raise ValueError("当前默认项目不能直接删除，请先切换默认项目。")
+        data["default_project"] = next((key for key in sorted(projects) if key != project_id), None)
     removed = projects.pop(project_id)
     _write_json(path, data)
     return str(removed.get("root") or "")

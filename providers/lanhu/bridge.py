@@ -1052,14 +1052,18 @@ def _allowed_project_root(project_root):
     if not project_root:
         raise BridgeError("必须明确指定当前 Android 项目的绝对路径。", "project_root_required")
     requested = os.path.realpath(os.path.abspath(os.path.expanduser(project_root)))
+    # MCP 启动时的环境变量可能是旧值。仅当磁盘配置仍指向本工具时采用最新的授权。
     configured = os.environ.get("LANHU_ALLOWED_PROJECT_ROOTS", "")
+    try:
+        configured = design_config.installed_lanhu_mcp_allowlist()
+    except (OSError, ValueError):
+        pass
     allowed = [os.path.realpath(os.path.abspath(os.path.expanduser(item))) for item in configured.split(os.pathsep) if item]
     if not allowed or requested not in allowed:
         raise BridgeError("目标项目路径不在 Lanhu MCP 的本机允许列表中，未写入任何文件。", "project_root_not_allowed")
     if not os.path.isdir(requested):
         raise BridgeError("目标项目目录不存在。", "project_root_missing")
     return requested
-
 
 def _output_directory(project_root, save_dir):
     if not save_dir or os.path.isabs(save_dir):
@@ -1081,8 +1085,44 @@ def _output_directory(project_root, save_dir):
     return real
 
 
+def _transliterate_asset_name(value):
+    """利用 macOS CoreFoundation 将中文图层名转换为可读拼音，不增加第三方依赖。"""
+    if sys.platform != "darwin" or value.isascii():
+        return value
+    try:
+        import ctypes
+        core = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        core.CFStringCreateMutable.argtypes = [ctypes.c_void_p, ctypes.c_long]
+        core.CFStringCreateMutable.restype = ctypes.c_void_p
+        core.CFStringAppendCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        core.CFStringTransform.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
+        core.CFStringTransform.restype = ctypes.c_bool
+        core.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long, ctypes.c_uint32]
+        core.CFStringGetCString.restype = ctypes.c_bool
+        core.CFRelease.argtypes = [ctypes.c_void_p]
+        latin = ctypes.c_void_p.in_dll(core, "kCFStringTransformToLatin")
+        strip = ctypes.c_void_p.in_dll(core, "kCFStringTransformStripCombiningMarks")
+        mutable = core.CFStringCreateMutable(None, 0)
+        if not mutable:
+            return value
+        try:
+            core.CFStringAppendCString(mutable, value[:256].encode("utf-8"), 0x08000100)
+            if not core.CFStringTransform(mutable, None, latin, False):
+                return value
+            core.CFStringTransform(mutable, None, strip, False)
+            buffer = ctypes.create_string_buffer(8192)
+            if core.CFStringGetCString(mutable, buffer, len(buffer), 0x08000100):
+                return buffer.value.decode("utf-8")
+        finally:
+            core.CFRelease(mutable)
+    except (AttributeError, OSError, UnicodeError, ValueError):
+        pass
+    return value
+
+
 def _safe_asset_name(name, asset_id, extension):
-    clean = unicodedata.normalize("NFKD", str(name or ""))
+    source = _transliterate_asset_name(str(name or ""))
+    clean = unicodedata.normalize("NFKD", source)
     clean = clean.encode("ascii", "ignore").decode("ascii").lower()
     clean = re.sub(r"[^a-z0-9]+", "_", clean).strip("_")
     if not clean:
