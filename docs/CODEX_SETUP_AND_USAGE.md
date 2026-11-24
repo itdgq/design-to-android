@@ -335,7 +335,7 @@ Hint 只是提示，不能当作提交值。成功确认的字段保存到工具
 2. 使用当前 task_session_id 和所选 account_id 调用 lanhu_auth_status。
 3. 使用当前 task_session_id 和 account_id，根据设计稿链接获取分组/画板信息，按名称精确匹配目标设计图。
 4. 完整分页读取图层和可导出切图，记录父子层级、坐标、尺寸、字体、颜色、圆角、阴影等数据；每次远程调用都传同一 task_session_id 和 account_id。
-5. 只导出本页面真正使用的切图，按 layer_id/layer_path 对应，不按文件名猜测。
+5. 只导出本页面真正使用且未已有可复用资源的切图，按 layer_id/layer_path 对应；结合需求、图层用途及当前项目命名风格确定业务名称，并通过 asset_names 映射逐张传入，禁止 lanhu_ 占位名。
 6. 导出时传入当前 task_session_id、account_id 和选定的 project_id；桥接服务 校验其与已确认任务一致，再根据注册表解析项目根目录并检查 MCP 允许列表。save_dir 使用项目根目录内的相对路径。
 7. 每次导出显式传 convert_to_webp 和 webp_quality。先生成并校验标准PNG，WebP成功转换后删除中间PNG；转换失败保留标准PNG并报告；动态素材不能静默丢帧转成静态图。
 8. 直接开发真实 Android XML 和必要代码，图片是配合代码的素材，不是最终交付物。
@@ -366,7 +366,7 @@ skills/design/platforms/lanhu/AGENTS.md
 ~/.agents/skills/design/
 ~~~~
 
-每次调用必须先完整读取通用规则和 蓝湖 平台规则。Android 具体实现还必须读取目标项目当前适用的 AGENTS 和 Android 开发规范。
+每次新建、恢复或切换任务必须先完整读取通用规则和蓝湖平台规则。通用 AGENTS.md 第 4、5 节为所有项目统一的 XML 格式（含实际生效的 Android Studio Code Style/Arrangement）、资源命名与复用、dimens.xml、View、布局、屏幕适配、图片及动态状态规范；切换项目不会改变这些规范。交付前按第 7 节自行静态核对，不增加用户逐项确认，也不自动执行构建或设备验证。Android 具体实现还必须重新读取当前目标项目适用的 AGENTS 和 Android 开发规范。
 
 ## 7. 更新与维护
 

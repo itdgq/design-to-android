@@ -58,6 +58,7 @@
 
 - 写 Android 代码前核对模块结构及现有资源约定，按实际项目选择模块和素材目录，不猜路径。
 - 仅导出页面需要的真实素材，默认直接执行；只有实际被拒绝时说明缺少权限。
+- 每批导出前执行通用 AGENTS.md 第 4.3 节业务命名及复用规则；向 `lanhu_export_assets` 传 `asset_names`，以本批 asset_id 为键、已确认的不含扩展名的业务资源名为值，禁止直接使用蓝湖默认图层名或 lanhu_ 兜底名。
 - `lanhu_export_assets` 传当前任务、账号及登记的 `project_id`，不以手填 `project_root` 替代。
 - `save_dir` 为项目内相对目录，默认 `app/src/main/res/drawable-xxhdpi`，使用已接受表单派生的准确路径。
 - 导出不越出所选项目；桥接服务独立检查项目登记、允许列表和路径归属。

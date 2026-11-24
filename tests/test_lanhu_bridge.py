@@ -270,6 +270,7 @@ class WebpConversionTests(unittest.TestCase):
             export_tool = next(tool for tool in tools if tool["name"] == "lanhu_export_assets")
             schema = export_tool["inputSchema"]
             self.assertIn("convert_to_webp", schema["required"])
+            self.assertIn("asset_names", schema["required"])
             self.assertIn("task_session_id", schema["required"])
             self.assertIn("account_id", schema["required"])
             self.assertIn("默认勾选", schema["properties"]["convert_to_webp"]["description"])
@@ -334,10 +335,12 @@ class WebpConversionTests(unittest.TestCase):
                     "save_dir": "app/src/main/res/drawable-xxhdpi",
                     "convert_to_webp": False,
                     "webp_quality": 100,
+                    "asset_names": {"card:png": "bg_member_card"},
                 },
                 "mcp",
             )
         self.assertEqual(result["status"], "success")
+        self.assertEqual(export.call_args.args[-1], {"card:png": "bg_member_card"})
         resolve.assert_called_once_with("android_a")
         self.assertEqual(export.call_args.args[3], "/tmp/android_a")
 

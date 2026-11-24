@@ -1357,13 +1357,15 @@ def _convert_exported_asset_to_webp(result, output_dir, used_names, total_writte
             raise BridgeError("WebP 转换结果超过切图导出安全大小限制，原始切图已保留。", "export_too_large")
         base = os.path.splitext(source_name)[0]
         candidate = base + ".webp"
-        if candidate.lower() != source_name.lower():
-            suffix = 2
-            while candidate.lower() in used_names or os.path.exists(os.path.join(output_dir, candidate)):
-                candidate = "%s_%d.webp" % (base, suffix)
-                suffix += 1
         final_path = os.path.join(output_dir, candidate)
-        os.replace(temp_webp, final_path)
+        if candidate.lower() != source_name.lower():
+            try:
+                os.link(temp_webp, final_path)
+            except FileExistsError:
+                raise BridgeError("WebP 业务资源名已存在，标准 PNG 已保留。", "asset_name_conflict")
+            os.unlink(temp_webp)
+        else:
+            os.replace(temp_webp, final_path)
         temp_webp = None
         original_retained = False
         if os.path.abspath(final_path) != os.path.abspath(source_path):
@@ -1405,7 +1407,7 @@ def _convert_exported_asset_to_webp(result, output_dir, used_names, total_writte
                 pass
 
 
-def _render_android_png(original, source_dir, output_dir, used_names, total_written, asset):
+def _render_android_png(original, source_dir, output_dir, used_names, total_written, asset, resource_name):
     """按蓝湖 Android xxhdpi 下载规则生成无减色 PNG，校验通过才发布文件。"""
     try:
         from PIL import Image
@@ -1464,22 +1466,13 @@ def _render_android_png(original, source_dir, output_dir, used_names, total_writ
             if check.format != "PNG" or check.size != target_size or check.mode not in ("RGB", "RGBA"):
                 raise BridgeError("PNG 格式、像素尺寸或颜色模式校验失败。", "png_validation_failed")
             check.verify()
-        name = _safe_asset_name(asset.get("name"), asset["id"], "png")
-        base = os.path.splitext(name)[0]
-        suffix = 2
-        while True:
-            if name.lower() in used_names:
-                name = "%s_%d.png" % (base, suffix)
-                suffix += 1
-                continue
-            final_path = os.path.join(output_dir, name)
-            try:
-                # 原子创建，不替换现有资源或其他任务并发发布的文件。
-                os.link(temporary, final_path)
-                break
-            except FileExistsError:
-                name = "%s_%d.png" % (base, suffix)
-                suffix += 1
+        name = resource_name + ".png"
+        final_path = os.path.join(output_dir, name)
+        try:
+            # 原子创建；业务命名冲突时拒绝，不擅自改名或覆盖。
+            os.link(temporary, final_path)
+        except FileExistsError:
+            raise BridgeError("业务资源名已存在，请复用或重新命名。", "asset_name_conflict")
         os.unlink(temporary)
         temporary = None
         used_names.add(name.lower())
@@ -1510,7 +1503,19 @@ def _validate_webp_options(arguments):
     return convert_to_webp, quality
 
 
-def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, convert_to_webp=False, webp_quality=100):
+def _validate_asset_names(assets, asset_names):
+    if not isinstance(asset_names, dict) or set(asset_names) != {asset["id"] for asset in assets}:
+        raise BridgeError("请为本批每张切图提供准确 asset_id 和业务资源名映射 asset_names。", "asset_names_required")
+    names = list(asset_names.values())
+    if any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name)
+           or name == "lanhu" or name.startswith("lanhu_") for name in names):
+        raise BridgeError("业务资源名须以小写字母开头，仅含小写字母、数字和下划线，不含扩展名或 lanhu_ 占位名。", "invalid_asset_name")
+    if len(set(names)) != len(names):
+        raise BridgeError("同批业务资源名不得重复，请复用或重新命名。", "asset_name_conflict")
+    return asset_names
+
+
+def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, convert_to_webp=False, webp_quality=100, asset_names=None):
     parsed, screen, version, layers, assets = _design_data(url, image_id)
     if not assets:
         raise BridgeError("该画板没有可导出的切图图层；请确认蓝湖是否为目标元素配置了导出切图。", "no_exportable_assets")
@@ -1530,7 +1535,11 @@ def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, conver
         densities = set(parts[-1].split("-")) & {"ldpi", "mdpi", "tvdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi", "nodpi", "anydpi"}
         if densities != {"xxhdpi"}:
             raise BridgeError("统一切图是 xxhdpi，请在配置窗口选择 drawable-xxhdpi 或 mipmap-xxhdpi 目录。", "android_density_mismatch")
+    asset_names = _validate_asset_names(assets, asset_names)
     output_dir = _output_directory(project_root, save_dir)
+    existing_names = {name.split(".", 1)[0].lower() for name in os.listdir(output_dir)}
+    if existing_names.intersection(asset_names.values()):
+        raise BridgeError("业务资源名已存在，请复用或重新命名。", "asset_name_conflict")
     results = []
     total_written = 0
     used_names = set()
@@ -1538,7 +1547,7 @@ def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, conver
         try:
             with tempfile.TemporaryDirectory(prefix=".lanhu-stage-", dir=output_dir) as staging:
                 original = _download_original(asset, staging, set(), total_written)
-                result = _render_android_png(original, staging, output_dir, used_names, total_written, asset)
+                result = _render_android_png(original, staging, output_dir, used_names, total_written, asset, asset_names[asset["id"]])
             if convert_to_webp:
                 result = _convert_exported_asset_to_webp(result, output_dir, used_names, total_written, webp_quality)
             total_written += result["size_bytes"]
@@ -1779,6 +1788,7 @@ def _dispatch_for_account(name, arguments, mode, session=None):
             arguments.get("asset_ids"),
             convert_to_webp,
             webp_quality,
+            arguments.get("asset_names"),
         )
     raise BridgeError("未知的蓝湖工具名称。", "unknown_tool")
 
@@ -1846,6 +1856,7 @@ _EXPORT_ASSET_PROPERTIES = {
     "image_id": IMAGE_PROP,
     "save_dir": SAVE_PROP,
     "asset_ids": ASSET_IDS_PROP,
+    "asset_names": {"type": "object", "title": "业务资源名", "description": "必填；本批每个 asset_id 对应一个不含扩展名、符合当前 Android 项目命名风格的业务资源名，禁止 lanhu_ 占位名称。", "additionalProperties": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"}},
     "confirm_export_permission": CONFIRM_EXPORT_PROP,
     "convert_to_webp": WEBP_CONVERSION_PROP,
     "webp_quality": WEBP_QUALITY_PROP,
@@ -1896,10 +1907,10 @@ _MCP_TOOLS = [_with_task_session_gate(tool) for tool in _COMMON_TOOLS] + [
     ),
     _with_task_session_gate(_tool("lanhu_export_assets", "Export Lanhu assets", "导出前必须传入已确认任务的 session_id、account_id 和 project_id；Bridge 会校验任务确认状态及所选账号/项目/设计稿一致。", {
         **_EXPORT_ASSET_PROPERTIES, "project_id": PROJECT_ID_PROP,
-    }, ["url", "image_id", "project_id", "save_dir", "convert_to_webp"], False)),
+    }, ["url", "image_id", "project_id", "save_dir", "convert_to_webp", "asset_names"], False)),
 ]
 _PLUGIN_TOOLS = [_with_task_session_gate(tool) for tool in _COMMON_TOOLS] + [
-    _with_task_session_gate(_tool("lanhu_export_assets", "Export Lanhu assets", "导出前必须传入已确认任务的 task_session_id 和 account_id；Bridge 会验证活动任务的确认阶段、设计稿和当前 WebCodex 项目根目录与会话一致。每次必须选择是否转换为 WebP（默认勾选，用户可取消）；勾选后按 0–100 的质量百分比输出 WebP（默认 100），转换成功后删除原格式文件，转换失败保留原图。save_dir 必须是已确认 Android 项目根目录内的相对路径。", _EXPORT_ASSET_PROPERTIES, ["url", "image_id", "save_dir", "convert_to_webp"], False)),
+    _with_task_session_gate(_tool("lanhu_export_assets", "Export Lanhu assets", "导出前必须传入已确认任务的 task_session_id 和 account_id；Bridge 会验证活动任务的确认阶段、设计稿和当前 WebCodex 项目根目录与会话一致。每次必须选择是否转换为 WebP（默认勾选，用户可取消）；勾选后按 0–100 的质量百分比输出 WebP（默认 100），转换成功后删除原格式文件，转换失败保留原图。save_dir 必须是已确认 Android 项目根目录内的相对路径。", _EXPORT_ASSET_PROPERTIES, ["url", "image_id", "save_dir", "convert_to_webp", "asset_names"], False)),
 ]
 
 

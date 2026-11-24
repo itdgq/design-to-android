@@ -26,7 +26,7 @@ class AndroidExportProfileTests(unittest.TestCase):
     def render(self, root, asset):
         with tempfile.TemporaryDirectory(dir=root) as staging:
             original = bridge._download_original(asset, staging, set(), 0)
-            return bridge._render_android_png(original, staging, root, set(), 0, asset)
+            return bridge._render_android_png(original, staging, root, set(), 0, asset, "card")
 
     def test_png_matches_screenshot_density_and_keeps_alpha(self):
         with tempfile.TemporaryDirectory() as root:
@@ -102,9 +102,11 @@ class AndroidExportProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             existing = Path(root) / "card.png"
             existing.write_bytes(b"user-owned-file")
-            result = self.render(root, self.asset())
+            with self.assertRaises(bridge.BridgeError) as error:
+                self.render(root, self.asset())
+            self.assertEqual("asset_name_conflict", error.exception.code)
             self.assertEqual(b"user-owned-file", existing.read_bytes())
-            self.assertEqual("card_2.png", result["file_name"])
+            self.assertEqual([existing], list(Path(root).iterdir()))
 
     def test_unknown_density_and_corrupt_image_are_not_published(self):
         for change in ({"source_kind": "unknown"}, {"bitmap_base64": "invalid"}):
@@ -119,7 +121,7 @@ class AndroidExportProfileTests(unittest.TestCase):
             with tempfile.TemporaryDirectory(dir=root) as staging:
                 original = bridge._download_original(asset, staging, set(), 0)
                 with patch.object(bridge, "MAX_ASSET_BYTES", 100), self.assertRaises(bridge.BridgeError):
-                    bridge._render_android_png(original, staging, root, set(), 0, asset)
+                    bridge._render_android_png(original, staging, root, set(), 0, asset, "card")
             self.assertEqual([], list(Path(root).iterdir()))
 
     def test_webp_keeps_validated_xxhdpi_dimensions_at_selected_quality(self):
@@ -149,13 +151,42 @@ class AndroidExportProfileTests(unittest.TestCase):
             with self.subTest(webp=webp), tempfile.TemporaryDirectory() as root:
                 design = ({}, {"id": "screen", "name": "页面", "width_px": 750, "height_px": 1624}, {}, [], [self.asset()])
                 with patch.object(bridge, "_design_data", return_value=design):
-                    result = bridge._export_assets("unused", "screen", "images", str(Path(root).resolve()), convert_to_webp=webp, webp_quality=82)
+                    result = bridge._export_assets("unused", "screen", "images", str(Path(root).resolve()), convert_to_webp=webp, webp_quality=82, asset_names={"card:png": "bg_member_card"})
                 self.assertEqual("success", result["status"])
                 asset = result["assets"][0]
                 self.assertEqual("webp" if webp else "png", asset["format"])
+                self.assertEqual("bg_member_card." + asset["format"], asset["file_name"])
                 self.assertEqual((1035, 390), (asset["width_px"], asset["height_px"]))
                 self.assertEqual("xxhdpi", result["android_profile"]["density"])
                 self.assertFalse(any(p.name.startswith(".lanhu-") for p in (Path(root) / "images").iterdir()))
+
+    def test_export_rejects_missing_invalid_or_conflicting_names(self):
+        with tempfile.TemporaryDirectory() as root:
+            assets = [self.asset(), {**self.asset(), "id": "other:png"}]
+            design = ({}, {"id": "screen", "name": "页面", "width_px": 750, "height_px": 1624}, {}, [], assets)
+            with patch.object(bridge, "_design_data", return_value=design):
+                for names, code in (
+                    (None, "asset_names_required"),
+                    ({"card:png": "ic_card"}, "asset_names_required"),
+                    ({"card:png": "ic_card", "other:png": "ic_other", "extra": "ic_extra"}, "asset_names_required"),
+                    ({"card:png": "lanhu_123", "other:png": "ic_other"}, "invalid_asset_name"),
+                    ({"card:png": "../card", "other:png": "ic_other"}, "invalid_asset_name"),
+                    ({"card:png": "ic_card", "other:png": "ic_card"}, "asset_name_conflict"),
+                ):
+                    with self.subTest(names=names), self.assertRaises(bridge.BridgeError) as error:
+                        bridge._export_assets("unused", "screen", "images", str(Path(root).resolve()), asset_names=names)
+                    self.assertEqual(code, error.exception.code)
+                    self.assertFalse((Path(root) / "images").exists())
+                output = Path(root) / "images"
+                output.mkdir()
+                existing = output / "ic_card.webp"
+                existing.write_bytes(b"user-owned")
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge._export_assets("unused", "screen", "images", str(Path(root).resolve()),
+                                          asset_names={"card:png": "ic_card", "other:png": "ic_other"})
+                self.assertEqual("asset_name_conflict", error.exception.code)
+                self.assertEqual([existing], list(output.iterdir()))
+                self.assertEqual(b"user-owned", existing.read_bytes())
 
 
 if __name__ == "__main__":
