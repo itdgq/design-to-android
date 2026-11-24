@@ -174,7 +174,7 @@ def prepare_form(session_id, preview=False):
     saved = load_preferences()
     profiles = load_project_profiles()
     defaults = dict(saved)
-    has_inputs = bool(snapshot.get("design_url") or snapshot.get("requirements_url") or snapshot.get("group_name") or snapshot.get("board_name"))
+    has_inputs = bool(snapshot.get("design_url") or snapshot.get("requirements_path") or snapshot.get("group_name") or snapshot.get("board_name"))
     if has_inputs:
         defaults.update({k: snapshot.get(k) for k in design_session.TASK_INPUT_FIELDS})
         defaults["project_root"] = (snapshot.get("project") or {}).get("root", "")
@@ -199,7 +199,7 @@ def prepare_form(session_id, preview=False):
         raise ValueError("本机有多个蓝湖账号且没有明确选择，请先确定本任务的账号。")
     for item in projects:
         values = {"project_name": item["id"], "project_id": item["id"],
-                  "image_output_subpath": DEFAULT_SUBPATH, "design_url": "", "requirements_url": "", "group_name": "", "board_name": "",
+                  "image_output_subpath": DEFAULT_SUBPATH, "design_url": "", "requirements_path": "", "group_name": "", "board_name": "",
                   "convert_to_webp": True, "webp_quality": 100, "account_id": selected["id"],
                   **profiles.get(item["id"], {}), "project_root": item["root"]}
         if values.get("account_id") not in {x["id"] for x in accounts}:
@@ -263,7 +263,7 @@ def validate_submission(content, snapshot, *, preview=False):
                 project_id = proposed[:48 - len(str(suffix)) - 1] + "_" + str(suffix)
                 suffix += 1
         absolute_output, subpath = output_path(root, content.get("02_image_output_path"))
-        requirements_url = design_session.validate_requirements_url(content.get("08_requirements_url"))
+        requirements_path = design_session.validate_requirements_path(content.get("08_requirements_path"))
         design_url = bridge._validate_form_design_url(content.get("05_design_url"))
         group_name, board_name = content.get("06_group_name"), content.get("07_board_name")
         if not isinstance(group_name, str) or not group_name.strip() or len(group_name.strip()) > 256:
@@ -288,7 +288,7 @@ def validate_submission(content, snapshot, *, preview=False):
         "status": "accepted", "account_id": account_id, "project_id": project_id,
         "project_root": root, "image_output_path": absolute_output, "save_dir": subpath.lstrip("/"),
         "image_output_subpath": subpath, "project_name": project_name, "design_url": design_url,
-        "requirements_url": requirements_url, "group_name": group_name.strip(),
+        "requirements_path": requirements_path, "group_name": group_name.strip(),
         "board_name": board_name.strip(), "convert_to_webp": convert_to_webp,
         "webp_quality": webp_quality, "scope": "board" if board_name.strip() else "group",
         "android_export_profile": dict(bridge.ANDROID_EXPORT_PROFILE),

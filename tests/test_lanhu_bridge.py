@@ -460,7 +460,7 @@ class ProtocolTests(unittest.TestCase):
             "account_id": "account_a",
             "project_id": "android_a",
             "design_url": STAGE_URL,
-            "requirements_url": "https://docs.example.com/requirements",
+            "requirements_path": "/tmp/requirements.md",
         }
         result = type("ProcessResult", (), {
             "returncode": 0,
@@ -485,7 +485,7 @@ class ProtocolTests(unittest.TestCase):
             "account_id": "account_a",
             "project_id": "android_a",
             "design_url": STAGE_URL,
-            "requirements_url": "https://docs.example.com/requirements",
+            "requirements_path": "/tmp/requirements.md",
         }
         result = type("ProcessResult", (), {
             "returncode": 0,
@@ -507,7 +507,7 @@ class ProtocolTests(unittest.TestCase):
             "account_id": "account_a",
             "project_id": "android_a",
             "design_url": STAGE_URL,
-            "requirements_url": "https://docs.example.com/requirements",
+            "requirements_path": "/tmp/requirements.md",
             "project": {"registered": True, "root": "/tmp/android_a"},
         }
         result = type("ProcessResult", (), {
@@ -534,6 +534,8 @@ class ProtocolTests(unittest.TestCase):
             root_b = Path(temporary) / "android_b"
             root_a.mkdir()
             root_b.mkdir()
+            document = Path(temporary).resolve() / "requirements.md"
+            document.write_text("# Requirements", encoding="utf-8")
             output_path = root_b / "app" / "src" / "main" / "res" / "drawable-custom"
             submitted = {
                 "01_android_project_root": str(root_b),
@@ -541,7 +543,7 @@ class ProtocolTests(unittest.TestCase):
                 "03_convert_to_webp": False,
                 "04_webp_quality": "87",
                 "05_design_url": STAGE_URL,
-                "08_requirements_url": "https://docs.example.com/requirements",
+                "08_requirements_path": str(document),
                 "06_group_name": "会员中心",
                 "07_board_name": "中国移动领取",
             }
@@ -574,7 +576,7 @@ class ProtocolTests(unittest.TestCase):
                             "convert_to_webp": True,
                             "webp_quality": 100,
                             "design_url": "",
-                            "requirements_url": "https://docs.example.com/requirements",
+                            "requirements_path": str(document),
                             "group_name": "",
                             "board_name": "",
                         },
@@ -626,7 +628,7 @@ class ProtocolTests(unittest.TestCase):
                 "03_convert_to_webp",
                 "04_webp_quality",
                 "05_design_url",
-                "08_requirements_url",
+                "08_requirements_path",
                 "06_group_name",
                 "07_board_name",
             ]

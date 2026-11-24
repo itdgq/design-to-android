@@ -32,6 +32,8 @@ class DesignFormTests(unittest.TestCase):
         self.snapshot = form.design_session.create_session()
         self.session_file = form.design_config.design_home() / "sessions" / (self.snapshot["session_id"] + ".json")
         self.original = self.session_file.read_bytes()
+        self.document = self.home / "需求文档 A.md"
+        self.document.write_text("# 需求", encoding="utf-8")
         self.content = {
             "project_name": "项目 A",
             "account_id": "legacy-default", "project_id": "android",
@@ -39,7 +41,7 @@ class DesignFormTests(unittest.TestCase):
             "02_image_output_path": "/app/src/main/res/drawable-xxhdpi",
             "03_convert_to_webp": True, "04_webp_quality": "100",
             "05_design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=test",
-            "08_requirements_url": "https://docs.example.com/requirements",
+            "08_requirements_path": str(self.document),
             "06_group_name": "分组", "07_board_name": "画板",
         }
 
@@ -64,7 +66,7 @@ class DesignFormTests(unittest.TestCase):
         session = form.design_session.show_session(self.snapshot["session_id"])
         self.assertEqual(session["stage"], "inputs_confirmed")
         self.assertEqual(session["board_name"], "画板")
-        self.assertEqual(session["requirements_url"], self.content["08_requirements_url"])
+        self.assertEqual(session["requirements_path"], self.content["08_requirements_path"])
         self.assertFalse((self.root / "app").exists())
         self.assertNotIn("image_output_path", json.loads(self.session_file.read_text()))
 
@@ -82,9 +84,12 @@ class DesignFormTests(unittest.TestCase):
             ("02_image_output_path", "/../outside"),
             ("04_webp_quality", "101"), ("03_convert_to_webp", "true"),
             ("06_group_name", ""),
-            ("08_requirements_url", ""),
-            ("08_requirements_url", "http://docs.example.com/version"),
-            ("08_requirements_url", "https://docs.example.com/?token=secret"),
+            ("08_requirements_path", ""),
+            ("08_requirements_path", "http://docs.example.com/version"),
+            ("08_requirements_path", "https://docs.example.com/?token=secret"),
+            ("08_requirements_path", "relative.md"),
+            ("08_requirements_path", str(self.home / "missing.pdf")),
+            ("08_requirements_path", str(self.root)),
             ("account_id", "missing"),
             ("01_android_project_root", str(self.home / "missing-project")),
         ]
@@ -146,11 +151,11 @@ class DesignFormTests(unittest.TestCase):
         saved = form.load_preferences()
         self.assertEqual(saved["image_output_subpath"], "/assets/custom")
         self.assertEqual(saved["project_root"], str(self.root))
-        self.assertEqual(saved["requirements_url"], self.content["08_requirements_url"])
+        self.assertEqual(saved["requirements_path"], self.content["08_requirements_path"])
         next_task = form.design_session.create_session()
         _, payload = form.prepare_form(next_task["session_id"])
         self.assertEqual(payload["defaults"]["group_name"], "分组")
-        self.assertEqual(payload["defaults"]["requirements_url"], self.content["08_requirements_url"])
+        self.assertEqual(payload["defaults"]["requirements_path"], self.content["08_requirements_path"])
         self.assertEqual(payload["defaults"]["board_name"], "")
         self.assertEqual(payload["defaults"]["image_output_subpath"], "/assets/custom")
         self.assertFalse((self.root / "assets").exists())
@@ -280,10 +285,11 @@ class DesignFormTests(unittest.TestCase):
         self.config.write_text(self.mcp_header + "env = { LANHU_ALLOWED_PROJECT_ROOTS = "
                                + json.dumps(os.environ["LANHU_ALLOWED_PROJECT_ROOTS"]) + " }\n")
         next_task = form.design_session.create_session()
+        document_b = self.home / "requirements-b.txt"
+        document_b.write_text("项目 B 的需求", encoding="utf-8")
         b = {**self.content, "project_name": "鲸鱼畅听", "01_android_project_root": str(other_root),
              "02_image_output_path": "/assets/b", "05_design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=b",
-             "08_requirements_url": "https://docs.example.com/requirements",
-             "08_requirements_url": "https://docs.example.com/project-b", "06_group_name": "鲸鱼分组", "07_board_name": "", "03_convert_to_webp": False, "04_webp_quality": 37}
+             "08_requirements_path": str(document_b), "06_group_name": "鲸鱼分组", "07_board_name": "", "03_convert_to_webp": False, "04_webp_quality": 37}
         self.assertEqual(form.validate_submission(b, next_task)["status"], "accepted")
         fresh = form.design_session.create_session()
         _, payload = form.prepare_form(fresh["session_id"])
@@ -295,8 +301,8 @@ class DesignFormTests(unittest.TestCase):
         self.assertEqual(options["android_b"]["image_output_subpath"], "/assets/b")
         self.assertEqual(options["android_b"]["design_url"], b["05_design_url"])
         self.assertEqual(options["android_b"]["group_name"], "鲸鱼分组")
-        self.assertEqual(options["android_b"]["requirements_url"], "https://docs.example.com/project-b")
-        self.assertEqual(options["android"]["requirements_url"], self.content["08_requirements_url"])
+        self.assertEqual(options["android_b"]["requirements_path"], str(document_b))
+        self.assertEqual(options["android"]["requirements_path"], self.content["08_requirements_path"])
         self.assertEqual(options["android_b"]["board_name"], "")
         self.assertFalse(options["android_b"]["convert_to_webp"])
         self.assertEqual(options["android_b"]["webp_quality"], 37)
@@ -304,7 +310,7 @@ class DesignFormTests(unittest.TestCase):
         _, resumed_a = form.prepare_form(self.snapshot["session_id"])
         self.assertEqual(resumed_a["defaults"]["project_name"], "河马畅听")
         self.assertEqual(resumed_a["defaults"]["group_name"], "河马分组")
-        self.assertEqual(resumed_a["defaults"]["requirements_url"], self.content["08_requirements_url"])
+        self.assertEqual(resumed_a["defaults"]["requirements_path"], self.content["08_requirements_path"])
 
     def test_manual_project_name_and_field_edits_are_saved_without_renaming_registry(self):
         result = form.validate_submission({**self.content, "project_name": "手动改名", "06_group_name": "手动改组"}, self.snapshot)
@@ -345,7 +351,7 @@ class DesignFormTests(unittest.TestCase):
         new_session = form.design_session.create_session()
         content = {**self.content, "project_name": "新项目", "01_android_project_root": str(new_root)}
         before = self.config.read_bytes()
-        invalid = form.validate_submission({**content, "08_requirements_url": ""}, new_session)
+        invalid = form.validate_submission({**content, "08_requirements_path": ""}, new_session)
         self.assertEqual(invalid["status"], "invalid_submission")
         self.assertEqual(before, self.config.read_bytes())
         self.assertEqual(len(form.design_config.load_android_projects()), 1)
@@ -457,6 +463,7 @@ class DesignFormTests(unittest.TestCase):
         _, payload = form.prepare_form(self.snapshot["session_id"])
         self.assertEqual(payload["projects"][0]["values"]["group_name"], "旧版分组")
         self.assertEqual(payload["projects"][0]["values"]["image_output_subpath"], "/legacy")
+        self.assertEqual(payload["projects"][0]["values"]["requirements_path"], "")
         self.assertEqual(form.preferences_path().read_bytes(), before)
 
 

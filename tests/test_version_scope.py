@@ -10,7 +10,6 @@ from providers.lanhu import bridge
 from scripts import design_session
 
 URL = "https://lanhuapp.com/web/#/item/project/stage?pid=project"
-DOC = "https://docs.example.com/version"
 
 
 class VersionScopeTests(unittest.TestCase):
@@ -19,6 +18,8 @@ class VersionScopeTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "android"
         self.root.mkdir()
+        self.document = Path(self.temp.name).resolve() / "requirements.md"
+        self.document.write_text("# Requirements", encoding="utf-8")
         self.env = patch.dict(os.environ, {
             "DESIGN_TO_ANDROID_HOME": str(Path(self.temp.name) / "home"),
             "LANHU_COOKIE_FILE": str(Path(self.temp.name) / "absent-cookie"),
@@ -30,7 +31,7 @@ class VersionScopeTests(unittest.TestCase):
         design_session.design_config.register_android_project("android", self.root)
         self.task = design_session.create_session("work", "android")
         self.task = design_session.update_session(self.task["session_id"], {
-            "design_url": URL, "requirements_url": DOC, "group_name": "版本2", "board_name": "领取",
+            "design_url": URL, "requirements_path": str(self.document), "group_name": "版本2", "board_name": "领取",
         }, confirm_inputs=True)
         self.images = {"has_next": False, "images": [
             {"id": "old", "name": "领取", "width": 375, "height": 812, "update_time": "old"},
@@ -114,7 +115,8 @@ class VersionScopeTests(unittest.TestCase):
 
     def test_old_task_without_document_cannot_access_remote_data(self):
         data = {**self.task}
-        data.pop("requirements_url")
+        data.pop("requirements_path")
+        data["requirements_url"] = "https://company.feishu.cn/docx/old"
         result = type("Result", (), {"returncode": 0, "stdout": json.dumps(data)})()
         with patch.object(bridge.subprocess, "run", return_value=result), patch.object(bridge, "_team_list") as remote:
             for mode in ("mcp", "webcodex"):
@@ -123,13 +125,36 @@ class VersionScopeTests(unittest.TestCase):
                 self.assertEqual("requirements_required", error.exception.code)
             remote.assert_not_called()
 
-    def test_document_is_required_and_accepts_non_lanhu_https(self):
-        for value in (None, "", "http://docs.example.com", "https://u:p@docs.example.com/a",
-                      "https://docs.example.com/?token=secret", "https://docs.example.com/#/a?session=secret"):
+    def test_document_is_required_and_accepts_supported_local_files(self):
+        for value in (None, "", "https://company.feishu.cn/docx/abc", "relative.md",
+                      str(self.root), str(self.root / "missing.pdf")):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                design_session.validate_requirements_url(value)
-        self.assertEqual(DOC, design_session.validate_requirements_url(" " + DOC + " "))
-        self.assertEqual("https://company.feishu.cn/docx/abc", design_session.validate_requirements_url("https://company.feishu.cn/docx/abc"))
+                design_session.validate_requirements_path(value)
+        for extension in (".pdf", ".doc", ".docx", ".md", ".markdown", ".txt", ".PDF"):
+            document = self.document.with_name("需求 文件" + extension)
+            document.write_bytes(b"fixture")
+            self.assertEqual(str(document), design_session.validate_requirements_path(str(document)))
+        unsupported = self.document.with_suffix(".zip")
+        unsupported.write_bytes(b"fixture")
+        empty = self.document.with_name("empty.txt")
+        empty.touch()
+        directory = self.document.with_name("directory.md")
+        directory.mkdir()
+        for path in (unsupported, empty, directory):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                design_session.validate_requirements_path(str(path))
+
+    def test_deleted_document_remains_recoverable_but_blocks_remote(self):
+        self.document.unlink()
+        saved = design_session.show_session(self.task["session_id"])
+        self.assertEqual(str(self.document), saved["requirements_path"])
+        result = type("Result", (), {"returncode": 0, "stdout": json.dumps(saved)})()
+        with patch.object(bridge.subprocess, "run", return_value=result), patch.object(bridge, "_team_list") as remote:
+            for mode in ("mcp", "webcodex"):
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge._dispatch("lanhu_auth_status", {"task_session_id": self.task["session_id"], "account_id": "work"}, mode)
+                self.assertEqual("requirements_required", error.exception.code)
+            remote.assert_not_called()
 
     def test_completion_needs_real_evidence_and_prevents_repeat_export(self):
         self.pin()
@@ -156,7 +181,9 @@ class VersionScopeTests(unittest.TestCase):
         for path in ("../outside.kt", str(outside), "link", "missing.kt"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 design_session.record_page_progress(self.task["session_id"], "new", "existing", [path], "已核对")
-        changed = design_session.update_session(self.task["session_id"], {"requirements_url": DOC + "2"})
+        document2 = self.document.with_name("requirements2.md")
+        document2.write_text("# Updated requirements", encoding="utf-8")
+        changed = design_session.update_session(self.task["session_id"], {"requirements_path": str(document2)})
         self.assertEqual("selecting", changed["stage"])
         self.assertNotIn("scope_snapshot", changed)
         self.assertEqual("keep", outside.read_text())

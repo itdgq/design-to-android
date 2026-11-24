@@ -20,6 +20,8 @@ class DesignSessionTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.home = Path(self.temporary.name) / "design-home"
         self.home.mkdir()
+        self.document = self.home / "requirements.md"
+        self.document.write_text("# Requirements", encoding="utf-8")
         self.home_patch = patch.object(SESSIONS.design_config, "design_home", return_value=self.home)
         self.home_patch.start()
         self.account_a = SESSIONS.design_config.register_lanhu_account("account_a", "账号 A")
@@ -85,7 +87,7 @@ class DesignSessionTests(unittest.TestCase):
             nonempty["session_id"],
             {
                 "design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=project-a",
-                "requirements_url": "https://docs.example.com/requirements",
+                "requirements_path": str(self.document.resolve()),
                 "group_name": "会员中心",
                 "board_name": "中国移动领取",
             },
@@ -136,7 +138,7 @@ class DesignSessionTests(unittest.TestCase):
             session["session_id"],
             {
                 "design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=project-a&teamId=team-a",
-                "requirements_url": "https://docs.example.com/requirements",
+                "requirements_path": str(self.document.resolve()),
                 "group_name": "会员中心",
                 "board_name": "中国移动领取",
                 "convert_to_webp": False,
@@ -156,13 +158,38 @@ class DesignSessionTests(unittest.TestCase):
         self.assertNotIn("private-token-a", stored)
         self.assertNotIn("cookie", stored.lower())
 
+    def test_legacy_document_url_is_not_reused_and_task_can_be_reconfirmed(self):
+        session = SESSIONS.create_session()
+        path = self.home / "sessions" / (session["session_id"] + ".json")
+        legacy = json.loads(path.read_text(encoding="utf-8"))
+        legacy.pop("requirements_path")
+        legacy.update({
+            "requirements_url": "https://company.feishu.cn/docx/old",
+            "design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=one",
+            "group_name": "旧版分组",
+            "board_name": "",
+            "stage": "inputs_confirmed",
+        })
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        before = path.read_bytes()
+        restored = SESSIONS.show_session(session["session_id"])
+        self.assertIsNone(restored["requirements_path"])
+        self.assertNotIn("requirements_url", restored)
+        self.assertEqual("旧版分组", restored["group_name"])
+        self.assertEqual(before, path.read_bytes())
+        confirmed = SESSIONS.update_session(session["session_id"], {
+            "requirements_path": str(self.document.resolve()),
+        }, confirm_inputs=True, expected_session=restored)
+        self.assertEqual("inputs_confirmed", confirmed["stage"])
+        self.assertEqual(str(self.document.resolve()), confirmed["requirements_path"])
+
     def test_changing_confirmed_task_input_resets_stage_to_selecting(self):
         session = SESSIONS.create_session()
         SESSIONS.update_session(
             session["session_id"],
             {
                 "design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=project-a&teamId=team-a",
-                "requirements_url": "https://docs.example.com/requirements",
+                "requirements_path": str(self.document.resolve()),
                 "group_name": "会员中心",
                 "board_name": "中国移动领取",
             },
@@ -181,7 +208,7 @@ class DesignSessionTests(unittest.TestCase):
             first["session_id"],
             {
                 "design_url": "https://lanhuapp.com/web/#/item/project/stage?pid=one",
-                "requirements_url": "https://docs.example.com/requirements",
+                "requirements_path": str(self.document.resolve()),
                 "group_name": "会员中心",
                 "board_name": "中国移动领取",
             },

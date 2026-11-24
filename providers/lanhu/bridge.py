@@ -38,7 +38,7 @@ _MCP_PROTOCOL_VERSION = contextvars.ContextVar("mcp_protocol_version", default=N
 _MCP_TRANSPORT = contextvars.ContextVar("mcp_transport", default=None)
 _MCP_ELICITATION_SEQUENCE = itertools.count(1)
 VERSION = "1.5.1"
-_NORMAL_WORKFLOW = 'The normal $design workflow opens the tool-owned macOS window with python3 -B scripts/design_form.py --session-id <current-session-id> and waits for its structured result. Do not collect inputs in chat or request a second confirmation message. Before accepted and inputs_confirmed=true, do not access Lanhu or Android source, create output directories or export assets. Cancel, close, timeout or unavailable stops the task. Do not change global permissions. A blank page name means the verified group, never the whole project. Every remote call requires the current task_session_id and matching account_id; both transports enforce confirmed-session and account/design/project checks. design_collect_task_inputs is compatibility-only and must not be called by the normal workflow. Use lanhu_get_screens to verify group membership and the optional page before implementation. Require a non-secret HTTPS requirements_url. Read requirements after confirmation. Nonempty board_name implements only that board plus minimal cross-page navigation; blank board_name develops the verified group incrementally, auditing actual source and skipping completed work. Preserve scope snapshots and page progress. All projects use Android 375x812 dp, PNG, xxhdpi (3x), no PNG compression or quantization, then optional WebP at the confirmed quality. Preserve source units and use explicit android_dp values once. Never invent replacement images.'
+_NORMAL_WORKFLOW = 'The normal $design workflow opens the tool-owned macOS window with python3 -B scripts/design_form.py --session-id <current-session-id> and waits for its structured result. Do not collect inputs in chat or request a second confirmation message. Before accepted and inputs_confirmed=true, do not access Lanhu or Android source, create output directories or export assets. Cancel, close, timeout or unavailable stops the task. Do not change global permissions. A blank page name means the verified group, never the whole project. Every remote call requires the current task_session_id and matching account_id; both transports enforce confirmed-session and account/design/project checks. design_collect_task_inputs is compatibility-only and must not be called by the normal workflow. Use lanhu_get_screens to verify group membership and the optional page before implementation. Require an existing readable local requirements_path (PDF, Word, Markdown or TXT), not a URL. Read the complete local document after confirmation. Nonempty board_name implements only that board plus minimal cross-page navigation; blank board_name develops the verified group incrementally, auditing actual source and skipping completed work. Preserve scope snapshots and page progress. All projects use Android 375x812 dp, PNG, xxhdpi (3x), no PNG compression or quantization, then optional WebP at the confirmed quality. Preserve source units and use explicit android_dp values once. Never invent replacement images.'
 BASE_URL = "https://lanhuapp.com"
 LANHU_URL_HOSTS = ("lanhuapp.com", "lanhu.com")
 API_HOSTS = ("lanhuapp.com",)
@@ -1664,11 +1664,11 @@ def _require_confirmed_task_session(name, arguments, mode):
                 raise BridgeError("当前 WebCodex 项目根目录与已确认任务不一致；请切换到已确认的 Android 项目后重试。", "task_session_mismatch")
         elif arguments.get("project_id") != session.get("project_id"):
             raise BridgeError("Android 项目与已确认任务不一致；请重新校验并确认任务摘要。", "task_session_mismatch")
-    from scripts.design_session import validate_requirements_url
+    from scripts.design_session import validate_requirements_path
     try:
-        validate_requirements_url(session.get("requirements_url"))
+        validate_requirements_path(session.get("requirements_path"))
     except ValueError:
-        raise BridgeError("当前任务缺少有效需求文档地址，请在配置窗口补填并确认。", "requirements_required")
+        raise BridgeError("当前任务缺少有效本地需求文档，请在配置窗口重新选择文件并确认。", "requirements_required")
     return session
 
 def _dispatch(name, arguments, mode):
@@ -1899,7 +1899,7 @@ _MCP_TOOLS = [_with_task_session_gate(tool) for tool in _COMMON_TOOLS] + [
             "convert_to_webp": WEBP_CONVERSION_PROP,
             "webp_quality": WEBP_QUALITY_PROP,
             "design_url": URL_PROP,
-            "requirements_url": {"type": "string", "title": "需求文档地址", "maxLength": 4096},
+            "requirements_path": {"type": "string", "title": "需求文档路径", "maxLength": 4096},
             "group_name": {"type": "string", "title": "蓝湖分组名称", "maxLength": 256},
             "board_name": {"type": "string", "title": "准确画板名称", "maxLength": 256},
         },
@@ -2185,7 +2185,7 @@ def _collect_design_task_inputs(arguments, input_responses=None, request_meta=No
         if isinstance(quality_default, bool) or not isinstance(quality_default, int) or not 0 <= quality_default <= 100:
             quality_default = 100
         design_url_default = _optional_form_default(arguments, "design_url") or ""
-        requirements_default = _optional_form_default(arguments, "requirements_url") or ""
+        requirements_default = _optional_form_default(arguments, "requirements_path") or ""
         group_default = _optional_form_default(arguments, "group_name") or ""
         board_default = _optional_form_default(arguments, "board_name") or ""
         project_property = {
@@ -2234,9 +2234,9 @@ def _collect_design_task_inputs(arguments, input_responses=None, request_meta=No
                 "maxLength": 4096,
                 "default": design_url_default,
             },
-            "08_requirements_url": {
-                "type": "string", "title": "需求文档地址",
-                "description": "必填，填写本版本需求文档的 HTTPS 链接。",
+            "08_requirements_path": {
+                "type": "string", "title": "需求文档路径",
+                "description": "必填，填写本机已存在的 PDF、Word、Markdown 或 TXT 文档绝对路径。",
                 "minLength": 1, "maxLength": 4096, "default": requirements_default,
             },
             "06_group_name": {
@@ -2261,7 +2261,7 @@ def _collect_design_task_inputs(arguments, input_responses=None, request_meta=No
             "03_convert_to_webp",
             "04_webp_quality",
             "05_design_url",
-            "08_requirements_url",
+            "08_requirements_path",
             "06_group_name",
             "07_board_name",
         ]
@@ -2281,7 +2281,7 @@ def _collect_design_task_inputs(arguments, input_responses=None, request_meta=No
             "3. 是否转换为 WebP：默认勾选。\n"
             "4. WebP 压缩质量：输入 0–100 的整数，默认 100。\n"
             "5. 蓝湖设计稿完整 HTTPS 链接。\n"
-            "6. 需求文档 HTTPS 地址（必填）。\n"
+            "6. 本地需求文档绝对路径（PDF、Word、Markdown 或 TXT，必填）。\n"
             "7. 蓝湖分组名称。\n"
             "8. 准确画板名称（留空开发整个分组）。\n\n"
             "提交前请核对项目与画板。此表单只读取本机项目注册表，不访问蓝湖远程数据、不检查 Android 源码，也不导出素材。"
@@ -2383,12 +2383,12 @@ def _collect_design_task_inputs(arguments, input_responses=None, request_meta=No
         except (TypeError, ValueError) as exc:
             errors.append(str(exc))
             design_url = None
-        from scripts.design_session import validate_requirements_url
+        from scripts.design_session import validate_requirements_path
         try:
-            requirements_url = validate_requirements_url(content.get("08_requirements_url"))
+            requirements_path = validate_requirements_path(content.get("08_requirements_path"))
         except ValueError as exc:
             errors.append(str(exc))
-            requirements_url = None
+            requirements_path = None
         validated_names = {}
         for field, label in (("06_group_name", "蓝湖分组名称"), ("07_board_name", "准确画板名称")):
             value = content.get(field)
@@ -2418,7 +2418,7 @@ def _collect_design_task_inputs(arguments, input_responses=None, request_meta=No
             "convert_to_webp": convert_to_webp,
             "webp_quality": webp_quality,
             "design_url": design_url,
-            "requirements_url": requirements_url,
+            "requirements_path": requirements_path,
             "group_name": validated_names["06_group_name"],
             "board_name": validated_names["07_board_name"],
         }

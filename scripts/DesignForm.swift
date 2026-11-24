@@ -12,6 +12,14 @@ final class FlippedProjectList: NSView {
     override var isFlipped: Bool { true }
 }
 
+final class RequirementsPathField: NSTextField {
+    var chooseFile: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        chooseFile?()
+    }
+}
+
 final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let config: [String: Any]
     var window: NSWindow!
@@ -24,7 +32,9 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let project = NSTextField()
     let output = NSTextField()
     let url = NSTextField()
-    let requirements = NSTextField()
+    let requirements = RequirementsPathField()
+    let requirementsSelector = NSBox()
+    let requirementsPicker = NSButton(title: "▾", target: nil, action: nil)
     let group = NSTextField()
     let board = NSTextField()
     let webp = NSButton(checkboxWithTitle: "将切图转换为 WebP", target: nil, action: nil)
@@ -119,17 +129,45 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         project.stringValue = defaults["project_root"] as? String ?? ""
         output.stringValue = defaults["image_output_subpath"] as? String ?? ""
         url.stringValue = defaults["design_url"] as? String ?? ""
-        requirements.stringValue = defaults["requirements_url"] as? String ?? ""
+        requirements.stringValue = defaults["requirements_path"] as? String ?? ""
         group.stringValue = defaults["group_name"] as? String ?? ""
         board.stringValue = defaults["board_name"] as? String ?? ""
         url.placeholderString = "请粘贴蓝湖项目或设计图的 HTTPS 链接"
         url.toolTip = url.placeholderString
-        requirements.placeholderString = "请输入本版本需求文档的 HTTPS 地址"
-        requirements.toolTip = "必填；成功确认后按项目记住，当前任务独立保存。"
+        requirements.placeholderString = "请选择本地需求文档路径（PDF / Word / MD / TXT）"
+        requirements.toolTip = "点击选择本地文件；成功确认后按项目记住，当前任务独立保存。"
+        requirements.isEditable = false
+        requirements.isSelectable = true
+        requirements.usesSingleLineMode = true
+        requirements.cell?.isScrollable = true
+        requirements.isBezeled = false
+        requirements.isBordered = false
+        requirements.drawsBackground = false
+        requirements.chooseFile = { [weak self] in self?.chooseRequirementsFile() }
+        requirementsSelector.boxType = .custom
+        requirementsSelector.titlePosition = .noTitle
+        requirementsSelector.borderType = .lineBorder
+        requirementsSelector.borderWidth = 1
+        requirementsSelector.borderColor = .separatorColor
+        requirementsSelector.fillColor = .textBackgroundColor
+        requirementsSelector.cornerRadius = 3
+        requirementsSelector.contentViewMargins = .zero
+        requirementsPicker.isBordered = false
+        requirementsPicker.toolTip = "选择本地需求文档"
+        requirementsPicker.setAccessibilityLabel("选择本地需求文档")
+        requirementsPicker.target = self
+        requirementsPicker.action = #selector(chooseRequirementsFile)
         group.placeholderString = "河马v2.4.8"
         board.placeholderString = "支付提醒弹窗"
         row("当前项目设计图链接(必填)", url, 454)
-        row("需求文档地址(必填)", requirements, 397)
+        row("需求文档路径(必填)", requirementsSelector, 397)
+        if let content = requirementsSelector.contentView {
+            let bounds = content.bounds
+            requirements.frame = NSRect(x: 4, y: 0, width: bounds.width - 36, height: bounds.height)
+            requirementsPicker.frame = NSRect(x: bounds.width - 32, y: 0, width: 32, height: bounds.height)
+            content.addSubview(requirements)
+            content.addSubview(requirementsPicker)
+        }
         row("分组名称(必填)", group, 340)
         row("页面图片名称(选填，为空则范围是整个分组)", board, 283)
         webp.state = (defaults["convert_to_webp"] as? Bool ?? true) ? .on : .off
@@ -180,6 +218,32 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { self?.finish() }
         }
     }
+    @objc func chooseRequirementsFile() {
+        guard !pending, window.attachedSheet == nil else { return }
+        projectPopover?.close()
+        projectPopover = nil
+        let panel = NSOpenPanel()
+        panel.title = "选择需求文档"
+        panel.prompt = "选择"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedFileTypes = ["pdf", "doc", "docx", "md", "markdown", "txt"]
+        if !requirements.stringValue.isEmpty {
+            let directory = URL(fileURLWithPath: requirements.stringValue).deletingLastPathComponent()
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory),
+               isDirectory.boolValue {
+                panel.directoryURL = directory
+            }
+        }
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard result == .OK, let url = panel.url else { return }
+            self?.requirements.stringValue = url.path
+            self?.error.stringValue = ""
+        }
+    }
+
     @objc func submitted() {
         guard !pending else { return }
         guard let accountID = selectedValues["account_id"] as? String, !accountID.isEmpty else {
@@ -199,7 +263,7 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
             "03_convert_to_webp": webp.state == .on,
             "04_webp_quality": quality.integerValue,
             "05_design_url": url.stringValue,
-            "08_requirements_url": requirements.stringValue,
+            "08_requirements_path": requirements.stringValue,
             "06_group_name": group.stringValue,
             "07_board_name": board.stringValue
         ]])
@@ -268,7 +332,7 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         project.stringValue = values["project_root"] as? String ?? ""
         output.stringValue = values["image_output_subpath"] as? String ?? ""
         url.stringValue = values["design_url"] as? String ?? ""
-        requirements.stringValue = values["requirements_url"] as? String ?? ""
+        requirements.stringValue = values["requirements_path"] as? String ?? ""
         group.stringValue = values["group_name"] as? String ?? ""
         board.stringValue = values["board_name"] as? String ?? ""
         webp.state = (values["convert_to_webp"] as? Bool ?? true) ? .on : .off

@@ -37,7 +37,7 @@ SESSION_FIELDS = (
     "account_id",
     "project_id",
     "design_url",
-    "requirements_url",
+    "requirements_path",
     "group_name",
     "board_name",
     "convert_to_webp",
@@ -50,7 +50,7 @@ TASK_INPUT_FIELDS = frozenset((
     "account_id",
     "project_id",
     "design_url",
-    "requirements_url",
+    "requirements_path",
     "group_name",
     "board_name",
     "convert_to_webp",
@@ -166,14 +166,17 @@ def _validate_session(session, session_id):
     quality = session.get("webp_quality")
     if isinstance(quality, bool) or not isinstance(quality, int) or not 0 <= quality <= 100:
         raise ValueError("任务会话 WebP 质量必须是 0–100 的整数。")
-    for field in ("design_url", "requirements_url", "group_name", "board_name"):
+    for field in ("design_url", "requirements_path", "group_name", "board_name"):
         value = session.get(field)
         if value is not None and not isinstance(value, str):
             raise ValueError("任务会话字段无效：%s" % field)
     if session.get("design_url") is not None:
         _validate_design_url(session["design_url"])
-    if session.get("requirements_url") is not None:
-        validate_requirements_url(session["requirements_url"])
+    if session.get("requirements_path") is not None:
+        validate_requirements_path(session["requirements_path"], check_file=False)
+    # 旧 HTTPS 地址不是本地文件；读取时忽略，待下次有效确认才写入新路径。
+    session.pop("requirements_url", None)
+    session.setdefault("requirements_path", None)
     for field in ("group_name", "board_name"):
         value = session.get(field)
         if value is not None and ((field == "group_name" and not value.strip()) or len(value) > 256):
@@ -271,26 +274,30 @@ def _validate_design_url(value):
     return url
 
 
-def validate_requirements_url(value):
-    """需求文档允许任意平台 HTTPS 地址，不保存 URL 中的凭据。"""
-    if not isinstance(value, str):
-        raise ValueError("需求文档地址不能为空，请填写 HTTPS 文档链接。")
-    url = value.strip()
-    if not url or len(url) > 4096 or any(c.isspace() for c in url):
-        raise ValueError("需求文档地址必须是长度不超过4096的完整 HTTPS 链接。")
+REQUIREMENTS_EXTENSIONS = frozenset((".pdf", ".doc", ".docx", ".md", ".markdown", ".txt"))
+
+
+def validate_requirements_path(value, *, check_file=True):
+    """验证本地需求文档路径；恢复历史任务时只验证格式，不提前读取正文。"""
+    if not isinstance(value, str) or not value or len(value) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError("请选择本地需求文档文件。")
+    path = Path(value)
+    if not path.is_absolute():
+        raise ValueError("需求文档必须是本地文件的绝对路径，不能使用网页链接。")
+    if path.suffix.lower() not in REQUIREMENTS_EXTENSIONS:
+        raise ValueError("需求文档仅支持 PDF、Word（.doc/.docx）、Markdown（.md/.markdown）或 TXT。")
+    if not check_file:
+        return str(path)
     try:
-        parsed = urlsplit(url)
-        valid = parsed.scheme == "https" and bool(parsed.hostname) and parsed.port in (None, 443)
-    except ValueError:
-        valid = False
-    if not valid or parsed.username or parsed.password:
-        raise ValueError("需求文档地址必须是不含账号密码的标准 HTTPS 链接。")
-    for query in (parsed.query, parsed.fragment.split("?", 1)[-1]):
-        for key, _ in parse_qsl(query, keep_blank_values=True):
-            key = re.sub(r"[^a-z0-9]", "", key.lower())
-            if key in SENSITIVE_QUERY_KEYS or key.endswith(("token", "secret", "cookie", "password", "key", "signature")):
-                raise ValueError("需求文档地址包含疑似凭据参数，请使用不含凭据的文档链接。")
-    return url
+        path = path.resolve(strict=True)
+        info = path.stat()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError("需求文档不存在或无法访问，请重新选择本地文件。") from exc
+    if path.suffix.lower() not in REQUIREMENTS_EXTENSIONS or not stat.S_ISREG(info.st_mode):
+        raise ValueError("请选择支持格式的普通文件，不能选择目录。")
+    if not os.access(str(path), os.R_OK) or info.st_size == 0:
+        raise ValueError("需求文档不可读或为空，请重新选择本地文件。")
+    return str(path)
 
 
 def _is_empty_draft(session):
@@ -298,7 +305,7 @@ def _is_empty_draft(session):
         session.get("status") == "active"
         and session.get("stage") == "selecting"
         and not session.get("design_url")
-        and not session.get("requirements_url")
+        and not session.get("requirements_path")
         and not session.get("group_name")
         and not session.get("board_name")
     )
@@ -348,7 +355,7 @@ def create_session(
         "account_id": account_id,
         "project_id": project_id,
         "design_url": None,
-        "requirements_url": None,
+        "requirements_path": None,
         "group_name": None,
         "board_name": None,
         "convert_to_webp": convert_to_webp,
@@ -413,8 +420,8 @@ def update_session(session_id, updates, *, confirm_inputs=False, expected_sessio
             if not isinstance(value, str) or not value.strip() or len(value.strip()) > 80 or any(c in value for c in "\r\n\t"):
                 raise ValueError("Android 项目名称必须为不超过80字的单行文本。")
             value = value.strip()
-        elif field == "requirements_url":
-            value = validate_requirements_url(value)
+        elif field == "requirements_path":
+            value = validate_requirements_path(value)
         elif field == "design_url":
             value = _validate_design_url(value)
         elif field in ("group_name", "board_name"):
@@ -451,19 +458,21 @@ def update_session(session_id, updates, *, confirm_inputs=False, expected_sessio
         )
         if confirm_inputs:
             candidate = {**session, **changes}
-            required = ("account_id", "project_id", "design_url", "requirements_url", "group_name")
+            required = ("account_id", "project_id", "design_url", "requirements_path", "group_name")
             if any(not candidate.get(field) for field in required) or candidate.get("board_name") is None:
                 raise ValueError("任务输入尚未完整，不能进入已确认阶段。")
+            changes["requirements_path"] = validate_requirements_path(candidate["requirements_path"])
             changes["stage"] = "inputs_confirmed"
         elif input_fields_changed:
             changes["stage"] = "selecting"
         elif changes.get("stage") == "inputs_confirmed":
-            required = ("account_id", "project_id", "design_url", "requirements_url", "group_name")
+            required = ("account_id", "project_id", "design_url", "requirements_path", "group_name")
             missing = [field for field in required if not session.get(field)]
             if session.get("board_name") is None:
                 missing.append("board_name")
             if missing:
                 raise ValueError("任务输入尚未完整，不能进入已确认阶段：%s。" % ", ".join(missing))
+            validate_requirements_path(session["requirements_path"])
         if input_fields_changed:
             session.pop("scope_snapshot", None)
             session.pop("page_progress", None)
@@ -480,8 +489,9 @@ PAGE_STATUSES = ("pending", "in_progress", "partial", "existing", "implemented",
 
 
 def _require_active_inputs(session):
-    if session["status"] != "active" or session["stage"] == "selecting" or not session.get("requirements_url"):
-        raise ValueError("请先在配置窗口补齐需求文档并确认任务。")
+    if session["status"] != "active" or session["stage"] == "selecting" or not session.get("requirements_path"):
+        raise ValueError("请先在配置窗口选择本地需求文档并确认任务。")
+    validate_requirements_path(session["requirements_path"])
 
 
 def pin_scope(session_id, scope, expected_session, *, accept_changes=False):
@@ -672,7 +682,7 @@ def main(argv=None):
     update_parser.add_argument("--account-id")
     update_parser.add_argument("--project-id")
     update_parser.add_argument("--design-url")
-    update_parser.add_argument("--requirements-url")
+    update_parser.add_argument("--requirements-path")
     update_parser.add_argument("--group-name")
     update_parser.add_argument("--board-name")
     update_parser.add_argument("--convert-to-webp", choices=("true", "false"))
@@ -717,7 +727,7 @@ def main(argv=None):
                 "account_id": args.account_id,
                 "project_id": args.project_id,
                 "design_url": args.design_url,
-                "requirements_url": args.requirements_url,
+                "requirements_path": args.requirements_path,
                 "group_name": args.group_name,
                 "board_name": args.board_name,
                 "convert_to_webp": (
