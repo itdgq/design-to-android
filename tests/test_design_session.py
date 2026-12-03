@@ -1,5 +1,6 @@
 import importlib.util
 import json
+from io import StringIO
 import os
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -65,6 +66,25 @@ class DesignSessionTests(unittest.TestCase):
         self.assertEqual(1, len(SESSIONS.list_sessions(status="active")))
         other_id = second["session_id"] if reused["session_id"] == first["session_id"] else first["session_id"]
         self.assertEqual("cancelled", SESSIONS.show_session(other_id)["status"])
+
+    def test_reuse_only_cancels_equivalent_duplicates_including_legacy_drafts(self):
+        options = {"account_id": "account_a", "convert_to_webp": True, "webp_quality": 100}
+        inherited_project = SESSIONS.create_session(**options)
+        legacy = SESSIONS.create_session(**options, project_id="android_a")
+        path = self.home / "sessions" / (legacy["session_id"] + ".json")
+        record = json.loads(path.read_bytes())
+        del record["explicit_draft_options"]
+        del record["account_explicit"]
+        path.write_text(json.dumps(record), encoding="utf-8")
+        duplicate = SESSIONS.create_session(**options, project_id="android_a")
+
+        reused = SESSIONS.create_session(**options, project_id="android_a", reuse_empty=True)
+        equivalent_ids = {legacy["session_id"], duplicate["session_id"]}
+        self.assertIn(reused["session_id"], equivalent_ids)
+        self.assertEqual({inherited_project["session_id"], reused["session_id"]},
+                         {item["session_id"] for item in SESSIONS.list_sessions("active")})
+        self.assertEqual(equivalent_ids - {reused["session_id"]},
+                         {item["session_id"] for item in SESSIONS.list_sessions("cancelled")})
 
     def test_start_reuses_empty_draft_with_matching_nondefault_webp_settings(self):
         original = SESSIONS.create_session()
@@ -179,7 +199,7 @@ class DesignSessionTests(unittest.TestCase):
         self.assertEqual(before, path.read_bytes())
         confirmed = SESSIONS.update_session(session["session_id"], {
             "requirements_path": str(self.document.resolve()),
-        }, confirm_inputs=True, expected_session=restored)
+        }, confirm_inputs=True, expected_session=restored, expected_project_root=restored["project"]["root"])
         self.assertEqual("inputs_confirmed", confirmed["stage"])
         self.assertEqual(str(self.document.resolve()), confirmed["requirements_path"])
 
@@ -291,6 +311,36 @@ class DesignSessionTests(unittest.TestCase):
         path.symlink_to(outside)
         with self.assertRaises(ValueError):
             SESSIONS.show_session(session["session_id"])
+
+    def test_session_size_uses_persisted_utf8_and_can_read_indented_legacy_files(self):
+        task = SESSIONS.create_session()
+        folder = self.home / "sessions"
+        path = folder / (task["session_id"] + ".json")
+        record = json.loads(path.read_bytes())
+        record["scope_snapshot"] = {"screens": [{"id": str(i), "name": "画板"} for i in range(1200)]}
+        legacy = json.dumps(record, indent=2, ensure_ascii=False).encode("utf-8")
+        self.assertGreater(len(legacy), SESSIONS.MAX_SESSION_BYTES)
+        path.write_bytes(legacy)
+        self.assertEqual(record["scope_snapshot"], SESSIONS.show_session(task["session_id"])["scope_snapshot"])
+        self.assertEqual(legacy, path.read_bytes())
+        SESSIONS._write_session(folder, record)
+        persisted = path.read_bytes()
+        self.assertLessEqual(len(persisted), SESSIONS.MAX_SESSION_BYTES)
+        record["scope_snapshot"]["screens"][0]["name"] = "画" * (SESSIONS.MAX_SESSION_BYTES // 2)
+        with self.assertRaisesRegex(ValueError, "存储上限"):
+            SESSIONS._write_session(folder, record)
+        self.assertEqual(persisted, path.read_bytes())
+
+    def test_bad_session_is_reported_separately_when_listing_and_starting_tasks(self):
+        valid = SESSIONS.create_session()
+        broken = self.home / "sessions" / ("f" * 32 + ".json")
+        broken.write_bytes(b"{")
+        with patch("sys.stderr", new_callable=StringIO) as errors:
+            active = SESSIONS.list_sessions("active")
+            self.assertEqual([valid["session_id"]], [item["session_id"] for item in active])
+            self.assertEqual(valid["session_id"], SESSIONS.create_session(reuse_empty=True)["session_id"])
+            self.assertIn(broken.name, errors.getvalue())
+        self.assertEqual(b"{", broken.read_bytes())
 
     def test_environment_status_contains_no_cookie_values(self):
         status = SESSIONS.environment_status()

@@ -47,7 +47,7 @@ $design
 - 目标 Android 仓库已在本机，且用户知道绝对路径。
 - 当前使用 蓝湖 时，开发者自己的蓝湖账号具有目标项目和切图权限。
 
-桥接服务 使用 Python 标准库；统一 PNG 导出与可选 WebP 转换均依赖 Pillow；安装器会在运行 MCP 的同一个 Python 环境安装并验证 Pillow 11.2.1 的编码能力。macOS sips 用于 SVG 栅格化，pbpaste 用于本机剪贴板读取。
+读取或更新 Codex 配置使用完整的 TOML 解析器，兼容内联 env 和独立 env 子表。Python 3.11 及以上使用标准库 tomllib，3.9/3.10 使用 tomli 或 pip 自带的 tomli。统一 PNG 导出与可选 WebP 转换均依赖 Pillow；安装器会在运行 MCP 的同一个 Python 环境安装并验证 Pillow 11.2.1 的编码能力。macOS sips 用于 SVG 栅格化，pbpaste 用于本机剪贴板读取。
 
 ## 4. 首次安装
 
@@ -163,7 +163,7 @@ python3 scripts/manage_projects.py add \
 python3 scripts/manage_projects.py remove --id haimachangting
 ~~~~
 
-移除登记不会删除 Android 目录。当前默认项目必须先切换，才能移除。
+命令行移除默认项前需要先切换默认项目。在窗口中点击 × 并确认后，工具会为被删除的默认项选择其他已登记项目。两种方式都会清理该项目的表单记录。若同一目录登记了多个别名，移除最后一个别名时才撤销该目录的写入授权。两种方式都保留 Android 工程。
 
 项目别名是本机标识；项目根目录必须是已存在的绝对路径。注册表位于：
 
@@ -171,13 +171,13 @@ python3 scripts/manage_projects.py remove --id haimachangting
 ~/.design-to-android/projects/projects.json
 ~~~~
 
-图片目录始终自动推导为：
+窗口按任务保存图片目录后缀。使用默认后缀时，图片目录为：
 
 ~~~~text
 <Android 项目根目录>/app/src/main/res/drawable-xxhdpi
 ~~~~
 
-**项目登记和 MCP 写入授权是两项独立检查。** 项目管理工具会同时更新本机注册表和 lanhu_design 的 MCP 允许路径。只有两者匹配，导出工具才允许写入。
+**项目登记和 MCP 写入授权是两项独立检查。** 项目管理工具按当前允许列表增删目标目录，保留其他目录原有的授权状态。只有两者匹配，导出工具才允许写入。
 
 ### 4.4 管理多个 蓝湖 账号
 
@@ -265,11 +265,11 @@ $design
 
 1. 每个独立设计任务有自己的 任务标识，保存在 ~/.design-to-android/sessions/。它不是 Codex 对话标识，仅供工具内部恢复使用，正常对话中不向用户展示。
 2. 当前对话已持有任务 ID 时继续使用该任务。没有 ID 时检查 active 任务，并把“stage 为 selecting 且设计稿链接、分组、画板均为空”的记录识别为空白草稿，不把它们当作独立设计任务。只有一个有设计输入的任务就恢复；多个则按分组/画板、项目、账号标签和中文进度说明询问，绝不展示 UUID、account_id、project_id 或原始 stage，也不能仅按最近更新时间选择。
-3. 没有有设计输入的任务时，用户明确要求新建就直接新建；否则通过 `start --reuse-empty` 和空白草稿的账号、项目、WebP、质量配置恢复，匹配时复用一条并将等价重复项标记为取消。配置不同时按账号标签、项目路径、WebP 和质量询问。没有空白草稿时才创建新任务。空白草稿超过 7 天后，在下次启动/复用时过期并标记取消；非空任务不会自动过期，也没有后台清理。
-4. 新任务读取本机默认蓝湖账号和 Android 项目，但不修改默认值。任务级账号和项目分别保存，互不绑定。
+3. 没有有设计输入的任务时，用户明确要求新建就直接新建；否则通过 `start --reuse-empty` 和空白草稿的账号、项目、WebP、质量配置恢复，取值和指定方式均匹配时复用一条，并将其余等价草稿标记为取消。恢复时只传原草稿明确指定的参数。配置不同时按账号标签、项目路径、WebP 和质量询问。没有空白草稿时才创建新任务。空白草稿超过 7 天后，在下次启动/复用时过期并标记取消；非空任务不会自动过期，也没有后台清理。
+4. 新任务读取本机默认蓝湖账号和 Android 项目，但不修改默认值。任务级账号和项目分别保存。空白草稿明确指定工程时，窗口打开该工程并读取它保存的配置。明确指定的账号、WebP 开关和质量各自优先，未指定的选项沿用表单默认设置。旧草稿缺少选项来源记录时，保留草稿中已有的值。
 5. 用户明确要求切换项目时，只更新当前任务的 project_id；切换账号时只更新 account_id。不要顺带更改另一个选择或持久默认值。
 6. 新任务没有可用默认值且存在多个候选时才询问。已有有效任务选择不重复询问。
-7. 项目图片路径从根目录与任务保存的 image_output_subpath 安全拼接；不保存第二个绝对图片路径。
+7. 项目别名改指向其他目录、原目录不可用或旧任务缺少已确认根目录时，活动任务列表和详情都显示待确认。项目图片路径从根目录与任务保存的 image_output_subpath 安全拼接；不保存第二个绝对图片路径。
 8. 所有任务输入确认后才读取蓝湖远端设计数据或检查 Android 业务源码。
 
 #### 任务会话命令（高级维护入口）
@@ -289,8 +289,8 @@ python3 -B scripts/design_session.py show --session-id <task-session-id>
 # 显式创建新任务，并为本任务选择账号和 Android 项目
 python3 -B scripts/design_session.py start --account-id work --project-id hemachangting
 
-# 复用相同账号、项目和 WebP 设置的空白草稿；等价重复草稿会标记为取消
-python3 -B scripts/design_session.py start --reuse-empty --account-id work --project-id hemachangting --convert-to-webp true --webp-quality 100
+# 复用上面创建的草稿，沿用默认设置的 WebP 参数仍然省略
+python3 -B scripts/design_session.py start --reuse-empty --account-id work --project-id hemachangting
 
 # 只切换当前任务的蓝湖账号，不改变项目或全局默认账号
 python3 -B scripts/design_session.py update --session-id <task-session-id> --account-id client_a
@@ -302,7 +302,7 @@ python3 -B scripts/design_session.py update --session-id <task-session-id> --pro
 python3 -B scripts/design_session.py close --session-id <task-session-id> --status completed
 ~~~~
 
-任务会话保存非敏感的账号/项目标识、设计链接与本地需求文档路径、分组/页面名称、图片相对目录、WebP 参数、固化范围及逐页进度，不保存 Cookie/Token 或第二个绝对图片路径。会话目录权限为700，文件权限为600。
+任务会话保存非敏感的账号/项目标识、设计链接与本地需求文档路径、分组/页面名称、图片相对目录、WebP 参数、固化范围及逐页进度，不保存 Cookie/Token 或第二个绝对图片路径。会话目录权限为700，文件权限为600。每个任务以紧凑 UTF-8 JSON 保存，上限为 64 KiB；超限时保留上一份记录。列出或创建任务时，异常会话文件会单独报告。已固定范围的任务在所有画板已实现、已核实跳过、已验证或已标注为说明稿后才可完成；其余页面会按名称和状态列出。
 
 ### 5.3 工具自带配置窗口与确认
 
@@ -311,8 +311,8 @@ python3 -B scripts/design_session.py close --session-id <task-session-id> --stat
 | 字段 | 输入与提示规则 |
 |---|---|
 | 蓝湖 Cookie | 无已保存凭据时显示“蓝湖 Cookie(必填)”；已有凭据时显示“更新蓝湖 Cookie(选填，留空使用已保存凭据)”；隐藏输入，不回填、不回传。账号选择隐藏，自动沿用当前任务/本机明确默认账号，首次有效确认后才创建本机默认凭据 |
-| Android 项目(必填) | 可输入名称，也可从下拉单选列表选择已配置项目；选择时一次填充该项目已保存的全部非敏感配置，之后可继续手动修改；成功确认后按项目分别记住，不修改项目登记名称或权限 |
-| 根目录(必填) | 手动输入绝对路径；hint 为 /Users/yourname/Android/your-project；提交时须对应已登记且已授权项目，不自动登记或授权 |
+| Android 项目(必填) | 选择已有项目可恢复其已保存的配置，也可输入新项目名称及根目录；确认后按项目保存设置 |
+| 根目录(必填) | 选择已登记项目时核对其现有授权。新增项目须填写已存在的绝对目录；点击「确认开始」并通过校验后，自动登记并追加该根目录的精确授权 |
 | 图片输出目录(必填) | 输入根目录后的路径，hint 为 /app/src/main/res/drawable-xxhdpi；不随根目录编辑改变；安全拼接后须仍在项目内 |
 | 当前项目设计图链接(必填) | 蓝湖 HTTPS 链接；hint 提示粘贴蓝湖项目或设计图 HTTPS 链接，不内置真实业务项目地址 |
 | 需求文档路径(必填) | 位于分组名称上方；点击输入框（含最右侧箭头）打开原生文件选择窗口，只选一个本地 PDF、Word（.doc/.docx）、Markdown（.md/.markdown）或 TXT 文件；按项目记住绝对路径并按任务隔离 |
@@ -324,7 +324,7 @@ python3 -B scripts/design_session.py close --session-id <task-session-id> --stat
 
 Hint 只是提示，不能当作提交值。成功确认的字段保存到工具本机 form-defaults.json，下次打开预填；已有非空任务优先恢复自己的输入及图片相对目录。取消、关闭、超时和校验失败不保存、不确认、不触发蓝湖或 Android 读取。
 
-点击「确认开始」后先本地校验，错误在同一窗口修正；成功后原子确认当前任务并返回结构化值，同一执行自动继续。该确认不改变账号/项目永久默认值，不更改 Codex 权限。`--preview` 是维护测试模式，始终不保存、不确认任务。
+点击「确认开始」后先本地校验，错误在同一窗口修正；成功后原子确认当前任务并返回结构化值，同一执行自动继续。确认新项目时仅追加所选目录授权；涉及项目、凭据或任务文件的写入失败时回滚本次写入。`--preview` 是维护测试模式，始终不保存、不确认任务。
 
 页面图片名称为空时，确认后读取蓝湖数据并核实分组归属；若工具不能证明分组成员，必须停止说明，不能猜测或处理整个项目。正式实现前需明确列出已核实的组内页面。
 
@@ -336,7 +336,7 @@ Hint 只是提示，不能当作提交值。成功确认的字段保存到工具
 3. 使用当前 task_session_id 和 account_id，根据设计稿链接获取分组/画板信息，按名称精确匹配目标设计图。
 4. 完整分页读取图层和可导出切图，记录父子层级、坐标、尺寸、字体、颜色、圆角、阴影等数据；每次远程调用都传同一 task_session_id 和 account_id。
 5. 只导出本页面真正使用且未已有可复用资源的切图，按 layer_id/layer_path 对应；结合需求、图层用途及当前项目命名风格确定业务名称，并通过 asset_names 映射逐张传入，禁止 lanhu_ 占位名。
-6. 导出时传入当前 task_session_id、account_id 和选定的 project_id；桥接服务 校验其与已确认任务一致，再根据注册表解析项目根目录并检查 MCP 允许列表。save_dir 使用项目根目录内的相对路径。
+6. 导出时传入当前 task_session_id、account_id 和选定的 project_id；桥接服务核对任务确认时保存的工程根目录、当前登记和 MCP 允许列表。项目别名改指向其他目录或旧任务未保存根目录时，先在窗口重新确认，再按所选工程复核已有页面记录。save_dir 必须与当前任务确认的图片子目录一致；WebP 开关和质量同样按当前任务核对。
 7. 每次导出显式传 convert_to_webp 和 webp_quality。先生成并校验标准PNG，WebP成功转换后删除中间PNG；转换失败保留标准PNG并报告；动态素材不能静默丢帧转成静态图。
 8. 直接开发真实 Android XML 和必要代码，图片是配合代码的素材，不是最终交付物。
 9. 完成开发后直接结束；默认不运行构建、Lint、测试、安装、真机或模拟器截图验证，仅用户明确要求时执行。

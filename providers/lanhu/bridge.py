@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextvars
+import hashlib
 import itertools
 import io
 import json
@@ -26,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from uuid import uuid4
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -400,8 +402,7 @@ def _fetch_design(url, image_id):
     json_url = (version or {}).get("json_url")
     if not json_url:
         raise BridgeError("目标画板没有可读取的图层 JSON，可能是纯图片或当前账号无标注读取权限。", "annotations_unavailable")
-    dds = _public_json(urllib.parse.urljoin(BASE_URL, json_url))
-    return parsed, image_id, info, version or {}, dds
+    return parsed, image_id, info, version or {}, urllib.parse.urljoin(BASE_URL, json_url)
 
 
 def _number(value):
@@ -967,8 +968,8 @@ def _asset_records(dds, layers):
     return records
 
 
-def _design_data(url, image_id):
-    parsed, image_id, info, version, dds = _fetch_design(url, image_id)
+def _load_board(json_url, metadata_width, metadata_height):
+    dds = _public_json(json_url)
     if isinstance(dds.get("artboard"), dict):
         layers = _flatten_artboard(dds.get("artboard"))
         artboard_frame = (dds.get("artboard") or {}).get("frame") or {}
@@ -977,8 +978,8 @@ def _design_data(url, image_id):
         layers = _flatten_sketch(nodes)
         first = nodes[0] if nodes and isinstance(nodes[0], dict) else {}
         artboard_frame = first
-    width = _number(artboard_frame.get("width")) or _number(info.get("width"))
-    height = _number(artboard_frame.get("height")) or _number(info.get("height"))
+    width = _number(artboard_frame.get("width")) or metadata_width
+    height = _number(artboard_frame.get("height")) or metadata_height
     if (not width or not height) and layers and layers[0].get("bounds_px"):
         root_bounds = layers[0]["bounds_px"]
         if not width or root_bounds.get("width", 0) > width:
@@ -992,11 +993,36 @@ def _design_data(url, image_id):
     for layer in layers:
         if layer.get("id") in asset_map:
             layer["asset_ids"] = asset_map[layer["id"]]
+    return width, height, layers, assets
+
+
+_last_board = None
+
+
+def _design_data(url, image_id, *, session=None):
+    global _last_board
+    parsed, image_id, info, version, json_url = _fetch_design(url, image_id)
+    metadata_width, metadata_height = _number(info.get("width")), _number(info.get("height"))
+    # 分页仍读取最新画板元数据。签名下载地址刷新不改变同一版本的图层。
+    key = None
+    if session and version.get("id"):
+        _assert_allowed_url(json_url, PUBLIC_HOSTS)
+        frozen = next(item for item in session["scope_snapshot"]["screens"] if item["id"] == image_id)
+        key = (session["session_id"], session["account_id"], parsed["project_id"], image_id, version["id"],
+               frozen.get("last_version_num"), frozen.get("update_time"), metadata_width, metadata_height)
+    cached = _last_board
+    if key is not None and cached is not None and cached[0] == key:
+        board = cached[1]
+    else:
+        board = _load_board(json_url, metadata_width, metadata_height)
+        if key is not None:
+            _last_board = (key, board)
+    width, height, layers, assets = board
     screen = {
         "id": image_id,
         "name": info.get("name") or "",
-        "metadata_width_px": _number(info.get("width")),
-        "metadata_height_px": _number(info.get("height")),
+        "metadata_width_px": metadata_width,
+        "metadata_height_px": metadata_height,
         "width_px": width,
         "height_px": height,
     }
@@ -1515,7 +1541,24 @@ def _validate_asset_names(assets, asset_names):
     return asset_names
 
 
-def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, convert_to_webp=False, webp_quality=100, asset_names=None):
+def _export_manifest_path(task_session_id, image_id, project_root):
+    if not isinstance(task_session_id, str) or not re.fullmatch(r"[0-9a-f]{32}", task_session_id):
+        raise BridgeError("导出清单需要已确认的任务。", "task_confirmation_required")
+    home = design_config.design_home().absolute()
+    project = Path(project_root).resolve()
+    board = hashlib.sha256(image_id.encode("utf-8")).hexdigest()
+    directory = home / "exports" / task_session_id / board
+    resolved = directory.resolve()
+    if project == resolved or project in resolved.parents:
+        raise BridgeError("本机导出清单目录必须位于 Android 工程外。", "invalid_manifest_directory")
+    for path in (home, home / "exports", directory.parent, directory):
+        if path.is_symlink():
+            raise BridgeError("本机导出清单目录是符号链接。", "invalid_manifest_directory")
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory / (uuid4().hex + ".json")
+
+
+def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, convert_to_webp=False, webp_quality=100, asset_names=None, *, task_session_id):
     parsed, screen, version, layers, assets = _design_data(url, image_id)
     if not assets:
         raise BridgeError("该画板没有可导出的切图图层；请确认蓝湖是否为目标元素配置了导出切图。", "no_exportable_assets")
@@ -1536,6 +1579,7 @@ def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, conver
         if densities != {"xxhdpi"}:
             raise BridgeError("统一切图是 xxhdpi，请在配置窗口选择 drawable-xxhdpi 或 mipmap-xxhdpi 目录。", "android_density_mismatch")
     asset_names = _validate_asset_names(assets, asset_names)
+    manifest_path = _export_manifest_path(task_session_id, screen["id"], project_root)
     output_dir = _output_directory(project_root, save_dir)
     existing_names = {name.split(".", 1)[0].lower() for name in os.listdir(output_dir)}
     if existing_names.intersection(asset_names.values()):
@@ -1567,6 +1611,7 @@ def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, conver
         "version": VERSION,
         "design_id": screen["id"],
         "design_name": screen["name"],
+        "output_dir": os.path.relpath(output_dir, project_root),
         "android_profile": _android_canvas_profile(screen.get("width_px"), screen.get("height_px")),
         "canvas_size_px": {"width": screen.get("width_px"), "height": screen.get("height_px")},
         "conversion": {
@@ -1583,15 +1628,12 @@ def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, conver
             else "Files are validated Android xxhdpi PNGs without palette quantization or PNG compression; optional WebP conversion was not requested."
         ),
     }
-    manifest_path = os.path.join(output_dir, "lanhu-assets-manifest.json")
-    temp_manifest = manifest_path + ".tmp"
-    with open(temp_manifest, "w", encoding="utf-8") as handle:
-        json.dump(manifest, handle, ensure_ascii=False, indent=2)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp_manifest, manifest_path)
-    return {
-        "status": "success" if manifest["failed_count"] == 0 else "partial",
+    try:
+        design_config._write_json(manifest_path, manifest)
+    except OSError:
+        manifest_path = None
+    result = {
+        "status": "success" if manifest["failed_count"] == 0 and manifest_path else "partial",
         "android_profile": manifest["android_profile"],
         "design_id": screen["id"],
         "design_name": screen["name"],
@@ -1601,9 +1643,12 @@ def _export_assets(url, image_id, save_dir, project_root, asset_ids=None, conver
         "failed_count": manifest["failed_count"],
         "convert_to_webp": convert_to_webp,
         "webp_quality": webp_quality if convert_to_webp else None,
-        "manifest": os.path.relpath(manifest_path, project_root),
+        "manifest": str(manifest_path) if manifest_path else None,
         "assets": results,
     }
+    if manifest_path is None:
+        result["warning"] = "本机清单写入失败，请按本次返回的逐张结果核对已导出的图片。"
+    return result
 
 
 _TASK_GATED_TOOL_NAMES = frozenset((
@@ -1632,6 +1677,7 @@ def _require_confirmed_task_session(name, arguments, mode):
         "-B",
         str(_REPO_ROOT / "scripts" / "design_session.py"),
         "show",
+        "--metadata-only",
         "--session-id",
         session_id,
     ]
@@ -1651,24 +1697,26 @@ def _require_confirmed_task_session(name, arguments, mode):
         or session.get("status") != "active"
         or session.get("stage") not in _CONFIRMED_TASK_STAGES
     ):
+        if isinstance(session, dict) and session.get("stage_before_project_review"):
+            raise BridgeError("请在配置窗口重新确认目标工程的根目录。", "task_session_mismatch")
         raise BridgeError("当前任务尚未进入已确认阶段；请先向用户展示完整摘要并取得明确的‘确认开始’。", "task_confirmation_required")
     if not arguments.get("account_id") or arguments.get("account_id") != session.get("account_id"):
         raise BridgeError("蓝湖账号与已确认任务不一致；请重新校验并确认任务摘要。", "task_session_mismatch")
     if name != "lanhu_auth_status" and arguments.get("url") != session.get("design_url"):
         raise BridgeError("设计稿链接与已确认任务不一致；请重新校验并确认任务摘要。", "task_session_mismatch")
+    if session.get("project_root_status") != "current" or not session.get("confirmed_project_root"):
+        raise BridgeError("项目根目录已变化、不可用或旧任务缺少目录记录，请在配置窗口重新确认目标工程。", "task_session_mismatch")
     if name == "lanhu_export_assets":
         if mode == "webcodex":
-            project = session.get("project")
-            expected_root = project.get("root") if isinstance(project, dict) and project.get("registered") else None
-            if not expected_root or os.path.realpath(os.getcwd()) != os.path.realpath(expected_root):
+            if os.path.realpath(os.getcwd()) != session["confirmed_project_root"]:
                 raise BridgeError("当前 WebCodex 项目根目录与已确认任务不一致；请切换到已确认的 Android 项目后重试。", "task_session_mismatch")
         elif arguments.get("project_id") != session.get("project_id"):
             raise BridgeError("Android 项目与已确认任务不一致；请重新校验并确认任务摘要。", "task_session_mismatch")
-    from scripts.design_session import validate_requirements_path
+    from scripts.design_session import require_current_requirements
     try:
-        validate_requirements_path(session.get("requirements_path"))
-    except ValueError:
-        raise BridgeError("当前任务缺少有效本地需求文档，请在配置窗口重新选择文件并确认。", "requirements_required")
+        require_current_requirements(session)
+    except ValueError as exc:
+        raise BridgeError(str(exc), "requirements_required")
     return session
 
 def _dispatch(name, arguments, mode):
@@ -1726,10 +1774,9 @@ def _dispatch_for_account(name, arguments, mode, session=None):
     if name == "lanhu_get_annotations":
         arguments = {**arguments, "image_id": _require_image_in_scope(arguments, session)}
         parsed, screen, version, layers, assets = _design_data(
-            arguments.get("url"), arguments.get("image_id")
+            arguments.get("url"), arguments.get("image_id"), session=session
         )
         profile = _android_canvas_profile(screen.get("width_px"), screen.get("height_px"))
-        layers = [{**layer, "android_dp": _android_layer_values(layer, profile["dp_per_source_px"])} for layer in layers]
         page = _paginated(layers, arguments.get("offset", 0), arguments.get("limit", 50))
         return {
             "design_id": screen["id"],
@@ -1745,16 +1792,17 @@ def _dispatch_for_account(name, arguments, mode, session=None):
             "offset": page["offset"],
             "limit": page["limit"],
             "has_more": page["has_more"],
-            "layers": page["items"],
+            "layers": [{**layer, "android_dp": _android_layer_values(layer, profile["dp_per_source_px"])}
+                       for layer in page["items"]],
             "asset_count": len(assets),
             "note": "源 px 标注保留；android_dp 按明确的 375 dp 画板宽度换算一次，不能再次乘换算系数；812 dp 是参考视口，长页面不拉伸。",
         }
     if name == "lanhu_get_assets":
         arguments = {**arguments, "image_id": _require_image_in_scope(arguments, session)}
         parsed, screen, version, layers, assets = _design_data(
-            arguments.get("url"), arguments.get("image_id")
+            arguments.get("url"), arguments.get("image_id"), session=session
         )
-        page = _paginated([_public_asset_metadata(item) for item in assets], arguments.get("offset", 0), arguments.get("limit", 50))
+        page = _paginated(assets, arguments.get("offset", 0), arguments.get("limit", 50))
         return {
             "design_id": screen["id"],
             "design_name": screen["name"],
@@ -1764,31 +1812,39 @@ def _dispatch_for_account(name, arguments, mode, session=None):
             "offset": page["offset"],
             "limit": page["limit"],
             "has_more": page["has_more"],
-            "assets": page["items"],
+            "assets": [_public_asset_metadata(item) for item in page["items"]],
             "note": "统一输出 Android xxhdpi PNG，无额外减色压缩；width_px/height_px 是源图层尺寸，导出后返回已校验的实际像素尺寸；下载地址与内嵌位图不返回。",
         }
     if name == "lanhu_export_assets":
-        convert_to_webp, webp_quality = _validate_webp_options(arguments)
+        options = {"webp_quality": session.get("webp_quality", 100), **arguments}
+        requested_webp, requested_quality = _validate_webp_options(options)
+        save_dir = design_config.session_save_dir(session)
+        convert_to_webp, webp_quality = session["convert_to_webp"], session["webp_quality"]
+        requested_dir = arguments.get("save_dir")
+        if (not isinstance(requested_dir, str) or Path(requested_dir).as_posix() != save_dir
+                or requested_webp != convert_to_webp or requested_quality != webp_quality):
+            raise BridgeError("切图目录、WebP 开关或质量与当前任务已确认的配置不一致。",
+                              "task_session_mismatch")
         arguments = {**arguments, "image_id": _require_image_in_scope(arguments, session)}
         if session.get("page_progress", {}).get(arguments["image_id"], {}).get("status") in ("existing", "implemented", "validated"):
             raise BridgeError("页面已有完成记录，先核对源码；默认跳过，不重复导出或覆盖。", "page_already_implemented")
-        if mode == "webcodex":
-            project_root = os.getcwd()
-        else:
-            try:
-                registered_root = design_config.resolve_android_project(arguments.get("project_id"))
-            except ValueError as exc:
-                raise BridgeError(str(exc), "project_not_registered")
-            project_root = _allowed_project_root(str(registered_root))
+        from scripts.design_session import require_current_project_root
+        try:
+            project_root = str(require_current_project_root(session))
+        except ValueError as exc:
+            raise BridgeError(str(exc), "task_session_mismatch") from exc
+        if mode != "webcodex":
+            project_root = _allowed_project_root(project_root)
         return _export_assets(
             arguments.get("url"),
             arguments.get("image_id"),
-            arguments.get("save_dir"),
+            save_dir,
             project_root,
             arguments.get("asset_ids"),
             convert_to_webp,
             webp_quality,
             arguments.get("asset_names"),
+            task_session_id=arguments["task_session_id"],
         )
     raise BridgeError("未知的蓝湖工具名称。", "unknown_tool")
 
@@ -1808,7 +1864,7 @@ PROJECT_ID_PROP = {"type": "string", "title": "Android 项目别名", "descripti
 IMAGE_PROP = {"type": "string", "title": "Image ID", "description": "从 lanhu_get_screens 返回的目标画板 image_id。", "minLength": 1, "maxLength": 256}
 OFFSET_PROP = {"type": "integer", "title": "Offset", "description": "分页起始位置，默认 0。"}
 LIMIT_PROP = {"type": "integer", "title": "Limit", "description": "每页数量，默认 50，最大 50。"}
-SAVE_PROP = {"type": "string", "title": "图片输出相对目录", "description": "项目根目录内的相对输出目录；Lanhu to Android 默认由项目根目录推导为 app/src/main/res/drawable-xxhdpi。", "minLength": 1, "maxLength": 512}
+SAVE_PROP = {"type": "string", "title": "图片输出相对目录", "description": "使用任务确认的图片输出相对目录。旧任务未保存子目录时使用 app/src/main/res/drawable-xxhdpi。", "minLength": 1, "maxLength": 512}
 ASSET_IDS_PROP = {"type": "array", "title": "Asset IDs", "description": "可选；只导出指定 asset_id。", "items": {"type": "string", "minLength": 1, "maxLength": 256}}
 CONFIRM_EXPORT_PROP = {"type": "boolean", "title": "兼容字段", "description": "可选旧客户端兼容字段；默认有导出权限，无需询问。实际权限由蓝湖服务校验。", "default": True}
 
@@ -1848,7 +1904,7 @@ WEBP_QUALITY_PROP = {
     "title": "WebP 质量（%）",
     "minimum": 0,
     "maximum": 100,
-    "description": "WebP 图片质量百分比，范围 0–100，默认 100；仅勾选 WebP 转换时生效。",
+    "description": "WebP 质量范围 0–100。省略时使用任务已确认的质量，传入时须与其一致。",
 }
 _EXPORT_ASSET_PROPERTIES = {
     "url": URL_PROP,

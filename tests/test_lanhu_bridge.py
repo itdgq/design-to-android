@@ -321,7 +321,9 @@ class WebpConversionTests(unittest.TestCase):
         self.assertEqual(result["projects"][0]["project_id"], "android_a")
 
     def test_export_resolves_registered_project_id_before_writing(self):
-        with patch.object(bridge, "_require_confirmed_task_session", return_value={}), patch.object(bridge.design_config, "resolve_android_project", return_value=Path("/tmp/android_a")) as resolve, patch.object(
+        session = {"convert_to_webp": False, "webp_quality": 100,
+                   "project_id": "android_a", "confirmed_project_root": "/tmp/android_a"}
+        with patch.object(bridge, "_require_confirmed_task_session", return_value=session), patch.object(bridge.design_config, "resolve_android_project", return_value=Path("/tmp/android_a")) as resolve, patch.object(
             bridge,
             "_allowed_project_root",
             return_value="/tmp/android_a",
@@ -329,6 +331,7 @@ class WebpConversionTests(unittest.TestCase):
             result = bridge._dispatch(
                 "lanhu_export_assets",
                 {
+                    "task_session_id": "a" * 32,
                     "project_id": "android_a",
                     "url": STAGE_URL,
                     "image_id": "screen-1",
@@ -341,6 +344,7 @@ class WebpConversionTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "success")
         self.assertEqual(export.call_args.args[-1], {"card:png": "bg_member_card"})
+        self.assertEqual(export.call_args.kwargs["task_session_id"], "a" * 32)
         resolve.assert_called_once_with("android_a")
         self.assertEqual(export.call_args.args[3], "/tmp/android_a")
 
@@ -509,6 +513,8 @@ class ProtocolTests(unittest.TestCase):
             "design_url": STAGE_URL,
             "requirements_path": "/tmp/requirements.md",
             "project": {"registered": True, "root": "/tmp/android_a"},
+            "project_root_status": "current",
+            "confirmed_project_root": "/tmp/android_a",
         }
         result = type("ProcessResult", (), {
             "returncode": 0,

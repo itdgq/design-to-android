@@ -39,5 +39,5 @@ python3 -B scripts/design_session.py progress --session-id <当前任务> --imag
 - 状态为 pending / in_progress / partial / existing / implemented / validated / blocked / reference。
 - existing 表示实际源码核实已完成并跳过；implemented 表示实现完成但仍可能缺少设备验证；validated 必须有对应真实验证证据；reference 说明对应的真实页面或非独立实现原因。
 - existing / implemented / validated 必须提供源码路径和需求、入口、交互核验说明。工具记录实际文件 SHA-256；恢复时重新核对源码，不能仅信状态。existing / implemented / validated 页面会被阻止重复导出素材，只有核实确有待补项后才改为 partial 继续。
-- 进度和固化范围保存在本机任务文件中，保留原有文件权限，不写入 Android 仓库。改变任务输入会清除当前派生范围和进度；其他任务和已有 Android 源码不变。完成记录不跨账号/项目自动套用。
+- 进度和固化范围保存在本机任务文件中，保留原有文件权限，不写入 Android 仓库。更换账号、项目、设计链接、需求路径或目标分组/页面会清除当前范围和进度。修改 WebP、图片目录或项目显示名可保留页面记录。正式确认时记录工程根目录和需求文件 SHA-256。项目别名改指向其他目录、同路径需求文件内容改变或旧任务缺少任一记录时，先在配置窗口重新确认，再按当前工程和需求复核页面。原画板范围继续生效，旧页面记录转为 pending，保留原状态、源码路径与核验说明供复核。完成记录不跨账号/项目自动套用。
 - 整组持续推进；完成用户确认的开发范围后记录 implemented 并关闭任务。默认未执行构建或设备验证不阻止结束，也不能记为 validated。范围内仍有未实现项或接口阻塞时如实保留；用户明确只做界面时，接口列为后续工作。

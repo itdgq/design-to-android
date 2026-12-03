@@ -190,6 +190,7 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         qualityChanged()
         toggleQuality()
         error.textColor = .systemRed
+        error.stringValue = config["root_notice"] as? String ?? ""
         error.frame = NSRect(x: 28, y: 67, width: 784, height: 90)
         view.addSubview(error)
         cancel.frame = NSRect(x: 576, y: 24, width: 100, height: 34)
@@ -244,6 +245,11 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    var selectedProjectID: String? {
+        guard let root = selectedValues["project_root"] as? String, root == project.stringValue else { return nil }
+        return selectedValues["project_id"] as? String
+    }
+
     @objc func submitted() {
         guard !pending else { return }
         guard let accountID = selectedValues["account_id"] as? String, !accountID.isEmpty else {
@@ -254,7 +260,7 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
         submit.isEnabled = false
         cancel.isEnabled = false
         error.stringValue = "正在本地校验…"
-        emit(["action": "submit", "content": [
+        var content: [String: Any] = [
             "account_id": accountID,
             "project_name": androidProject.stringValue,
             "cookie_input": cookie.stringValue,
@@ -266,7 +272,11 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
             "08_requirements_path": requirements.stringValue,
             "06_group_name": group.stringValue,
             "07_board_name": board.stringValue
-        ]])
+        ]
+        if let identifier = selectedProjectID {
+            content["selected_project_id"] = identifier
+        }
+        emit(["action": "submit", "content": content])
     }
     @objc func showProjects() {
         guard !pending else { return }
@@ -380,8 +390,9 @@ final class DesignForm: NSObject, NSApplicationDelegate, NSWindowDelegate {
               let index = projects.firstIndex(where: { $0["id"] as? String == identifier }) else { return }
         let removed = projects.remove(at: index)
         let oldRoot = removed["root"] as? String ?? ""
-        let chosen = selectedValues["project_id"] as? String == identifier ||
-                     (!oldRoot.isEmpty && project.stringValue == oldRoot)
+        let selectedID = selectedProjectID
+        let chosen = selectedID == identifier ||
+                     (selectedID == nil && !oldRoot.isEmpty && project.stringValue == oldRoot)
         if chosen {
             selectedValues.removeValue(forKey: "project_id")
             androidProject.stringValue = ""

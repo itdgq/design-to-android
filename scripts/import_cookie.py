@@ -30,7 +30,7 @@ def _read_clipboard():
         raise RuntimeError("无法读取 macOS 剪贴板，请确认已复制 Cookie 后重试。")
     value = result.stdout.strip()
     if not value:
-        raise RuntimeError("剪贴板为空，请先在 Chrome 中复制 Cookie。")
+        raise RuntimeError("剪贴板为空，请先在已登录蓝湖的浏览器中复制 Cookie。")
     return value
 
 
@@ -75,7 +75,7 @@ def _write_cookie_file(cookies, target):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, str(target))
+        design_config.replace_config_file(temp_path, target)
         os.chmod(str(target), 0o600)
     finally:
         if os.path.exists(temp_path):

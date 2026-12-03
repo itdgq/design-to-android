@@ -3,9 +3,10 @@
 """Manage isolated, local Design to Android task sessions."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import fcntl
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -22,6 +23,9 @@ import design_config
 
 
 SESSION_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
+MAX_SESSION_BYTES = 65536
+# 旧版本按缩进前的大小校验，允许在有限范围内读回旧文件并按紧凑格式核对。
+MAX_LEGACY_SESSION_BYTES = 8 * MAX_SESSION_BYTES
 SESSION_STATUSES = ("active", "completed", "cancelled")
 SESSION_STAGES = (
     "selecting",
@@ -31,6 +35,8 @@ SESSION_STAGES = (
     "implementation_in_progress",
     "validated",
 )
+SCOPE_INPUT_FIELDS = ("account_id", "project_id", "design_url", "requirements_path", "group_name", "board_name")
+DRAFT_OPTION_FIELDS = ("project_id", "convert_to_webp", "webp_quality")
 EMPTY_DRAFT_TTL = timedelta(days=7)
 SESSION_FIELDS = (
     "project_name",
@@ -161,6 +167,15 @@ def _validate_session(session, session_id):
         if not isinstance(project_id, str):
             raise ValueError("任务会话项目字段无效。")
         design_config.validate_project_id(project_id)
+    root = session.get("confirmed_project_root")
+    if root is not None and (not isinstance(root, str) or not Path(root).is_absolute()):
+        raise ValueError("任务会话已确认的项目根目录无效。")
+    if "account_explicit" in session and not isinstance(session["account_explicit"], bool):
+        raise ValueError("任务会话账号选择标记无效。")
+    if "explicit_draft_options" in session:
+        fields = session["explicit_draft_options"]
+        if not isinstance(fields, list) or any(field not in DRAFT_OPTION_FIELDS for field in fields):
+            raise ValueError("任务会话的草稿选项记录无效。")
     if not isinstance(session.get("convert_to_webp"), bool):
         raise ValueError("任务会话 WebP 开关字段无效。")
     quality = session.get("webp_quality")
@@ -190,41 +205,76 @@ def _validate_session(session, session_id):
         or ".." in subpath.split("/") or "\\" in subpath
     ):
         raise ValueError("任务会话图片目录无效。")
+    snapshot = session.get("scope_snapshot")
+    if snapshot is not None:
+        screens = snapshot.get("screens") if isinstance(snapshot, dict) else None
+        if not isinstance(screens, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in screens
+        ):
+            raise ValueError("任务会话的画板范围无效。")
+    progress = session.get("page_progress", {})
+    if not isinstance(progress, dict) or any(
+        not isinstance(item, dict) or item.get("status") not in PAGE_STATUSES for item in progress.values()
+    ):
+        raise ValueError("任务会话的页面进度无效。")
     if not isinstance(session.get("created_at"), str) or not isinstance(session.get("updated_at"), str):
         raise ValueError("任务会话时间字段无效。")
     return session
 
 
+def _session_bytes(session):
+    data = json.dumps(session, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if len(data) > MAX_SESSION_BYTES:
+        raise ValueError("任务会话超过存储上限，请拆分开发范围。")
+    return data
+
+
 def _read_session(directory, session_id):
     path = _session_path(directory, session_id)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(str(path), flags)
     except FileNotFoundError:
         raise ValueError("未找到任务会话：%s" % session_id)
     except OSError as exc:
         raise ValueError("无法安全读取任务会话文件。") from exc
-    with os.fdopen(fd, "r", encoding="utf-8") as handle:
-        raw = handle.read(65537)
-    if len(raw) > 65536:
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("任务会话文件不是普通文件。")
+        raw = handle.read(MAX_LEGACY_SESSION_BYTES + 1)
+    if len(raw) > MAX_LEGACY_SESSION_BYTES:
         raise ValueError("任务会话文件超过安全大小限制。")
     try:
-        session = json.loads(raw)
-    except ValueError as exc:
+        session = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
         raise ValueError("任务会话 JSON 格式无效。") from exc
-    return _validate_session(session, session_id)
+    session = _validate_session(session, session_id)
+    if len(raw) > MAX_SESSION_BYTES:
+        _session_bytes(session)
+    return session
+
+
+def _readable_sessions(directory):
+    for path in directory.glob("*.json"):
+        try:
+            session = _read_session(directory, path.stem)
+        except (OSError, ValueError, RecursionError) as exc:
+            print("已跳过异常任务文件 %s：%s" % (path.name, exc), file=sys.stderr)
+            continue
+        yield session
 
 
 def _write_session(directory, session):
     path = _session_path(directory, session["session_id"])
+    data = _session_bytes(session)
     fd, temporary = tempfile.mkstemp(prefix=".session-", dir=str(directory))
     try:
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(session, handle, ensure_ascii=False, indent=2, sort_keys=True)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, str(path))
+        design_config.replace_config_file(temporary, path)
         os.chmod(str(path), 0o600)
         directory_fd = os.open(str(directory), os.O_RDONLY)
         try:
@@ -248,6 +298,13 @@ def _registered_account(account_id):
 
 def _registered_project(project_id):
     return design_config.resolve_android_project(project_id)
+
+
+def require_current_project_root(session):
+    root = _registered_project(session["project_id"])
+    if str(root) != session.get("confirmed_project_root"):
+        raise ValueError("项目根目录已变化或旧任务缺少目录记录，请在配置窗口重新确认目标工程。")
+    return root
 
 
 def _validate_design_url(value):
@@ -300,6 +357,45 @@ def validate_requirements_path(value, *, check_file=True):
     return str(path)
 
 
+def _document_revision(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@lru_cache(maxsize=8)
+def _hash_document(path, revision):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+        if _document_revision(os.fstat(handle.fileno())) != revision:
+            raise ValueError("需求文件正在修改，请在保存后重试。")
+    return digest.hexdigest()
+
+
+def _requirements_digest(value):
+    path = Path(validate_requirements_path(value))
+    return _hash_document(path, _document_revision(path.stat()))
+
+
+def requirements_status(session):
+    try:
+        current = _requirements_digest(session.get("requirements_path"))
+    except (ValueError, OSError):
+        return "unavailable"
+    saved = session.get("requirements_sha256")
+    if not saved:
+        return "unverified"
+    return "current" if current == saved else "changed"
+
+
+def require_current_requirements(session):
+    status = requirements_status(session)
+    if status == "unavailable":
+        raise ValueError("本地需求文档不可用，请在配置窗口重新选择文件并确认。")
+    if status != "current":
+        raise ValueError("需求文档已变化或旧任务缺少摘要，请在配置窗口重新确认并复核页面进度。")
+
+
 def _is_empty_draft(session):
     return (
         session.get("status") == "active"
@@ -321,17 +417,30 @@ def _parse_updated_at(session):
     return value.astimezone(timezone.utc)
 
 
+def explicit_draft_options(session):
+    # 旧草稿没有记录选项来源，优先保留它保存的工程和导出值。
+    fields = session.get("explicit_draft_options", DRAFT_OPTION_FIELDS)
+    return {key: session[key] for key in fields if session.get(key) is not None}
+
+
 def create_session(
     account_id=None,
     project_id=None,
     reuse_empty=False,
-    convert_to_webp=True,
-    webp_quality=100,
+    convert_to_webp=None,
+    webp_quality=None,
 ):
+    account_explicit = account_id is not None
+    requested = {"project_id": project_id, "convert_to_webp": convert_to_webp, "webp_quality": webp_quality}
+    explicit_options = {key for key, value in requested.items() if value is not None}
     if account_id is None:
         account_id = design_config.default_lanhu_account()
     if project_id is None:
         project_id = design_config.default_android_project()
+    if convert_to_webp is None:
+        convert_to_webp = True
+    if webp_quality is None:
+        webp_quality = 100
     if account_id:
         _registered_account(account_id)
     if project_id:
@@ -353,6 +462,8 @@ def create_session(
         "status": "active",
         "stage": "selecting",
         "account_id": account_id,
+        "account_explicit": account_explicit,
+        "explicit_draft_options": sorted(explicit_options),
         "project_id": project_id,
         "design_url": None,
         "requirements_path": None,
@@ -365,8 +476,7 @@ def create_session(
     }
     with _session_lock() as directory:
         reusable = []
-        for path in directory.glob("*.json"):
-            existing = _read_session(directory, path.stem)
+        for existing in _readable_sessions(directory):
             if not _is_empty_draft(existing):
                 continue
             updated_at = _parse_updated_at(existing)
@@ -375,12 +485,11 @@ def create_session(
                 existing["updated_at"] = now
                 _write_session(directory, existing)
                 continue
-            if existing["account_id"] != account_id or existing["project_id"] != project_id:
-                continue
             if (
                 reuse_empty
-                and existing["convert_to_webp"] == convert_to_webp
-                and existing["webp_quality"] == webp_quality
+                and all(existing[key] == session[key] for key in ("account_id", *DRAFT_OPTION_FIELDS))
+                and (account_id is None or existing.get("account_explicit", True) == account_explicit)
+                and explicit_draft_options(existing).keys() == explicit_options
             ):
                 reusable.append(existing)
 
@@ -401,7 +510,8 @@ def create_session(
     return show_session(session_id)
 
 
-def update_session(session_id, updates, *, confirm_inputs=False, expected_session=None, before_confirm=None, creating_account=False, creating_project=False):
+def update_session(session_id, updates, *, confirm_inputs=False, expected_session=None, expected_project_root=None,
+                   before_confirm=None, creating_account=False, creating_project=False):
     changes = {}
     for field, value in updates.items():
         if field not in SESSION_FIELDS or value is None:
@@ -447,43 +557,70 @@ def update_session(session_id, updates, *, confirm_inputs=False, expected_sessio
         session = _read_session(directory, session_id)
         if session["status"] != "active":
             raise ValueError("任务会话已结束，不能继续修改。")
-        if expected_session is not None and any(
-            session.get(field) != expected_session.get(field)
-            for field in (*SESSION_FIELDS, "status", "created_at", "updated_at")
-        ):
-            raise ValueError("当前任务已被其他操作修改，请关闭窗口并重新打开后确认。")
-        input_fields_changed = any(
-            field in changes and changes[field] != session.get(field)
-            for field in TASK_INPUT_FIELDS
-        )
+        if expected_session is not None:
+            expected = dict(expected_session)
+            if "stage_before_project_review" in expected:
+                expected["stage"] = expected["stage_before_project_review"]
+            if any(session.get(field) != expected.get(field)
+                   for field in (*SESSION_FIELDS, "status", "created_at", "updated_at", "requirements_sha256",
+                                 "confirmed_project_root", "account_explicit", "explicit_draft_options")):
+                raise ValueError("当前任务已被其他操作修改，请关闭窗口并重新打开后确认。")
+        changed_inputs = {field for field in TASK_INPUT_FIELDS
+                          if field in changes and changes[field] != session.get(field)}
+        if "account_id" in changes:
+            changes["account_explicit"] = True
+        specified = changes.keys() & DRAFT_OPTION_FIELDS
+        if specified:
+            changes["explicit_draft_options"] = sorted(specified.union(explicit_draft_options(session)))
+        scope_changed = bool(changed_inputs.intersection(SCOPE_INPUT_FIELDS))
         if confirm_inputs:
+            changes["stage"] = "inputs_confirmed"
+        elif changed_inputs:
+            changes["stage"] = "selecting"
+        review_pages = False
+        if changes.get("stage") == "inputs_confirmed":
             candidate = {**session, **changes}
             required = ("account_id", "project_id", "design_url", "requirements_path", "group_name")
             if any(not candidate.get(field) for field in required) or candidate.get("board_name") is None:
                 raise ValueError("任务输入尚未完整，不能进入已确认阶段。")
+            root = expected_project_root
+            if root is None:
+                if ("project_id" not in changed_inputs and
+                        (session.get("confirmed_project_root") or session["stage"] != "selecting" or "scope_snapshot" in session)):
+                    root = str(require_current_project_root(session))
+                else:
+                    root = str(_registered_project(candidate["project_id"]))
+            changes["confirmed_project_root"] = root
             changes["requirements_path"] = validate_requirements_path(candidate["requirements_path"])
-            changes["stage"] = "inputs_confirmed"
-        elif input_fields_changed:
-            changes["stage"] = "selecting"
-        elif changes.get("stage") == "inputs_confirmed":
-            required = ("account_id", "project_id", "design_url", "requirements_path", "group_name")
-            missing = [field for field in required if not session.get(field)]
-            if session.get("board_name") is None:
-                missing.append("board_name")
-            if missing:
-                raise ValueError("任务输入尚未完整，不能进入已确认阶段：%s。" % ", ".join(missing))
-            validate_requirements_path(session["requirements_path"])
-        if input_fields_changed:
+            digest = _requirements_digest(changes["requirements_path"])
+            needs_review = root != session.get("confirmed_project_root") or digest != session.get("requirements_sha256")
+            if needs_review and not scope_changed:
+                for record in session.get("page_progress", {}).values():
+                    record.setdefault("status_before_review", record["status"])
+                    record["status"] = "pending"
+                    review_pages = True
+            changes["requirements_sha256"] = digest
+        elif "stage" in changes and changes["stage"] != "selecting":
+            require_current_project_root(session)
+        if "project_id" in changed_inputs:
+            session.pop("confirmed_project_root", None)
+        if scope_changed:
             session.pop("scope_snapshot", None)
             session.pop("page_progress", None)
         session.update(changes)
         session["updated_at"] = _now()
-        if confirm_inputs and before_confirm is not None:
-            before_confirm()
-            _registered_account(session["account_id"])
-            _registered_project(session["project_id"])
-        _write_session(directory, session)
-    return show_session(session_id)
+        has_callback = confirm_inputs and before_confirm is not None
+        with design_config.confirmation_transaction() if has_callback else nullcontext():
+            if has_callback:
+                before_confirm()
+                _registered_account(session["account_id"])
+            if changes.get("stage") == "inputs_confirmed":
+                require_current_project_root(session)
+            _write_session(directory, session)
+    result = show_session(session_id, check_requirements=False)
+    if review_pages:
+        result["review_pages"] = True
+    return result
 
 PAGE_STATUSES = ("pending", "in_progress", "partial", "existing", "implemented", "validated", "blocked", "reference")
 
@@ -491,7 +628,8 @@ PAGE_STATUSES = ("pending", "in_progress", "partial", "existing", "implemented",
 def _require_active_inputs(session):
     if session["status"] != "active" or session["stage"] == "selecting" or not session.get("requirements_path"):
         raise ValueError("请先在配置窗口选择本地需求文档并确认任务。")
-    validate_requirements_path(session["requirements_path"])
+    require_current_requirements(session)
+    return require_current_project_root(session)
 
 
 def pin_scope(session_id, scope, expected_session, *, accept_changes=False):
@@ -499,7 +637,8 @@ def pin_scope(session_id, scope, expected_session, *, accept_changes=False):
     with _session_lock() as directory:
         session = _read_session(directory, session_id)
         _require_active_inputs(session)
-        if any(session.get(key) != expected_session.get(key) for key in TASK_INPUT_FIELDS):
+        if any(session.get(key) != expected_session.get(key)
+               for key in (*TASK_INPUT_FIELDS, "requirements_sha256", "confirmed_project_root")):
             raise ValueError("任务输入已变化，请重新读取范围。")
         if session.get("scope_snapshot") is None or accept_changes:
             previous = session.get("scope_snapshot")
@@ -510,8 +649,6 @@ def pin_scope(session_id, scope, expected_session, *, accept_changes=False):
                                             if item["id"] in progress and old_screens.get(item["id"]) == item}
                 session["scope_snapshot"] = scope
                 session["updated_at"] = _now()
-                if len(json.dumps(session, ensure_ascii=False).encode("utf-8")) > 60000:
-                    raise ValueError("任务范围超过安全存储上限，请拆分开发范围。")
                 _write_session(directory, session)
         return session
 
@@ -522,11 +659,10 @@ def record_page_progress(session_id, image_id, status, files=(), evidence=""):
         raise ValueError("页面进度或核验说明无效。")
     with _session_lock() as directory:
         session = _read_session(directory, session_id)
-        _require_active_inputs(session)
+        root = _require_active_inputs(session)
         scope = session.get("scope_snapshot") or {}
         if image_id not in {item["id"] for item in scope.get("screens", [])}:
             raise ValueError("页面不在已核实开发范围内。")
-        root = Path(_registered_project(session["project_id"])).resolve()
         records = []
         for value in files:
             path = Path(value)
@@ -543,8 +679,6 @@ def record_page_progress(session_id, image_id, status, files=(), evidence=""):
         progress = session.setdefault("page_progress", {})
         progress[image_id] = {"status": status, "files": records, "evidence": evidence.strip(), "updated_at": _now()}
         session["updated_at"] = _now()
-        if len(json.dumps(session, ensure_ascii=False).encode("utf-8")) > 60000:
-            raise ValueError("任务进度超过安全存储上限。")
         _write_session(directory, session)
     return progress[image_id]
 
@@ -556,10 +690,52 @@ def close_session(session_id, status="completed"):
         session = _read_session(directory, session_id)
         if session["status"] != "active":
             raise ValueError("任务会话已经结束。")
+        if status == "completed" and session.get("scope_snapshot") is not None:
+            _require_active_inputs(session)
+            finished = {"existing", "implemented", "validated", "reference"}
+            labels = {"pending": "待处理", "partial": "部分完成", "in_progress": "开发中", "blocked": "阻塞"}
+            progress = session.get("page_progress", {})
+            remaining = []
+            for screen in session["scope_snapshot"]["screens"]:
+                record = progress.get(screen["id"], {})
+                page_status = record.get("status")
+                if page_status not in finished:
+                    label = "待复核" if "status_before_review" in record else labels.get(page_status, "未记录")
+                    remaining.append("%s（%s）" % (screen.get("name") or screen["id"], label))
+            if remaining:
+                raise ValueError("以下页面尚未完成或仍待复核：" + "、".join(remaining))
+        elif status == "completed" and session["stage"] != "selecting" and session.get("requirements_path"):
+            _require_active_inputs(session)
         session["status"] = status
         session["updated_at"] = _now()
         _write_session(directory, session)
     return session
+
+
+def _display_project_root(project_id):
+    if project_id:
+        try:
+            return _registered_project(project_id)
+        except ValueError:
+            pass
+    return None
+
+
+def _apply_project_review(session, root):
+    """仅更新展示快照；目录未确认的活动任务须重新进入选择阶段。"""
+    pinned = session.get("confirmed_project_root")
+    if session["stage"] == "selecting" and not pinned:
+        return
+    if root is None:
+        status = "unavailable"
+    elif not pinned:
+        status = "unverified"
+    else:
+        status = "current" if str(root) == pinned else "changed"
+    session["project_root_status"] = status
+    if status != "current" and session["status"] == "active" and session["stage"] != "selecting":
+        session["stage_before_project_review"] = session["stage"]
+        session["stage"] = "selecting"
 
 
 def list_sessions(status=None, limit=20):
@@ -574,28 +750,25 @@ def list_sessions(status=None, limit=20):
         return []
     with _session_lock() as directory:
         sessions = []
-        for path in directory.glob("*.json"):
-            session_id = path.stem
-            session = _read_session(directory, session_id)
+        for session in _readable_sessions(directory):
             if status is None or session["status"] == status:
                 sessions.append(session)
     sessions.sort(key=lambda item: item.get("updated_at", ""), reverse=True)
-    return [
-        {
-            "session_id": item["session_id"],
-            "status": item["status"],
-            "stage": item["stage"],
-            "account_id": item["account_id"],
-            "project_id": item["project_id"],
-            "group_name": item["group_name"],
-            "board_name": item["board_name"],
-            "updated_at": item["updated_at"],
-        }
-        for item in sessions[:limit]
-    ]
+    summaries = []
+    roots = {}
+    for item in sessions[:limit]:
+        if item["status"] == "active" and item["stage"] != "selecting":
+            project_id = item["project_id"]
+            if project_id not in roots:
+                roots[project_id] = _display_project_root(project_id)
+            _apply_project_review(item, roots[project_id])
+        summaries.append({key: item[key] for key in (
+            "session_id", "status", "stage", "account_id", "project_id", "group_name", "board_name", "updated_at"
+        )})
+    return summaries
 
 
-def show_session(session_id):
+def show_session(session_id, *, check_requirements=True):
     with _session_lock() as directory:
         session = dict(_read_session(directory, session_id))
     account = None
@@ -607,21 +780,17 @@ def show_session(session_id):
         else:
             account["registered"] = True
 
+    if check_requirements and session["status"] == "active" and session["stage"] != "selecting":
+        session["requirements_status"] = requirements_status(session)
+    root = _display_project_root(session["project_id"])
+    _apply_project_review(session, root)
     project = None
     if session["project_id"]:
-        try:
-            root = _registered_project(session["project_id"])
-        except ValueError:
-            project = {"project_id": session["project_id"], "registered": False}
-        else:
-            project = {
-                "project_id": session["project_id"],
-                "registered": True,
-                "root": str(root),
-                "image_output_dir": str(
-                    root / "app" / "src" / "main" / "res" / "drawable-xxhdpi"
-                ),
-            }
+        project = {"project_id": session["project_id"], "registered": root is not None}
+        if root is not None:
+            project["root"] = str(root)
+            if session.get("project_root_status") in (None, "current"):
+                project["image_output_dir"] = str(root / design_config.session_save_dir(session))
     session["account"] = account
     session["project"] = project
     return session
@@ -665,10 +834,10 @@ def main(argv=None):
     start_parser.add_argument(
         "--reuse-empty",
         action="store_true",
-        help="复用同账号、项目和 WebP 设置的空白草稿，并取消重复草稿。",
+        help="复用账号、项目及 WebP 选项取值和指定方式都相同的空白草稿，并取消等价重复项。",
     )
-    start_parser.add_argument("--convert-to-webp", choices=("true", "false"), default="true")
-    start_parser.add_argument("--webp-quality", type=int, default=100)
+    start_parser.add_argument("--convert-to-webp", choices=("true", "false"))
+    start_parser.add_argument("--webp-quality", type=int)
 
     list_parser = subparsers.add_parser("list", help="列出任务会话，不显示设计稿链接。")
     list_parser.add_argument("--status", choices=SESSION_STATUSES)
@@ -676,6 +845,7 @@ def main(argv=None):
 
     show_parser = subparsers.add_parser("show", help="读取指定任务会话及当前派生路径。")
     show_parser.add_argument("--session-id", required=True)
+    show_parser.add_argument("--metadata-only", action="store_true", help="仅读取任务元数据，不计算需求文件摘要。")
 
     update_parser = subparsers.add_parser("update", help="只更新明确指定的任务会话字段。")
     update_parser.add_argument("--session-id", required=True)
@@ -711,7 +881,7 @@ def main(argv=None):
                     args.account_id,
                     args.project_id,
                     reuse_empty=args.reuse_empty,
-                    convert_to_webp=args.convert_to_webp == "true",
+                    convert_to_webp=None if args.convert_to_webp is None else args.convert_to_webp == "true",
                     webp_quality=args.webp_quality,
                 )
             )
@@ -720,7 +890,7 @@ def main(argv=None):
             _emit({"sessions": list_sessions(args.status, args.limit)})
             return 0
         if args.action == "show":
-            _emit(show_session(args.session_id))
+            _emit(show_session(args.session_id, check_requirements=not args.metadata_only))
             return 0
         if args.action == "update":
             updates = {

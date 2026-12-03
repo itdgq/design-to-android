@@ -3,22 +3,13 @@
 """Register and select local Android projects for Design to Android."""
 
 import argparse
+from contextlib import nullcontext
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import design_config
-from scripts import install_codex
-
-
-def _project_roots(projects):
-    roots = []
-    for item in projects:
-        if item["exists"]:
-            root = Path(item["root"]).resolve()
-            if root not in roots:
-                roots.append(root)
-    return roots
+from scripts import design_session, install_codex
 
 
 def _config_path():
@@ -43,6 +34,50 @@ def _print_projects():
         print("    根目录：%s" % item["root"])
         print("    图片目录：%s" % image_path)
         print("    状态：%s" % status)
+
+
+def change_project(project_id, new_root=None, *, replace=False, set_default=False,
+                   allow_default_removal=False, expected_root=None, dry_run=False):
+    """在任务确认共用的锁内更新登记、目标目录授权和已移除项目的表单记录。"""
+    project_id = design_config.validate_project_id(project_id)
+    if new_root is not None:
+        new_root = Path(new_root).expanduser()
+        if not new_root.is_absolute() or not new_root.is_dir():
+            raise ValueError("Android 项目根目录必须是已存在的绝对路径。")
+        new_root = new_root.resolve()
+
+    with nullcontext() if dry_run else design_session._session_lock():
+        projects = design_config.load_android_projects()
+        existing = next((item for item in projects if item["project_id"] == project_id), None)
+        old_root = Path(existing["root"]).resolve() if existing and Path(existing["root"]).is_absolute() else None
+        if new_root is None:
+            if existing is None:
+                raise ValueError("未登记 Android 项目：%s" % project_id)
+            if expected_root is not None and expected_root != old_root:
+                raise ValueError("项目根目录与打开窗口时不一致，拒绝删除。")
+            if existing["is_default"] and not allow_default_removal:
+                raise ValueError("当前默认项目不能直接删除，请先切换默认项目。")
+        elif existing is not None and new_root != old_root and not replace:
+            raise ValueError("该别名已指向另一个目录；如确实要更改，请显式添加 --replace。")
+
+        revoke = None
+        if old_root is not None and old_root != new_root and not any(
+            item["project_id"] != project_id and Path(item["root"]).is_absolute()
+            and Path(item["root"]).resolve() == old_root for item in projects
+        ):
+            revoke = old_root
+        with design_config.confirmation_transaction():
+            install_codex._replace_mcp_allowed_roots(
+                _repo_root(), [new_root] if new_root is not None else [], _config_path(), dry_run,
+                merge=True, remove_root=revoke,
+            )
+            if not dry_run:
+                if new_root is None:
+                    design_config.remove_android_project(project_id, allow_default=allow_default_removal)
+                    design_config.remove_project_preferences(project_id)
+                else:
+                    design_config.register_android_project(project_id, new_root, set_default=set_default)
+    return new_root if new_root is not None else old_root
 
 
 def main(argv=None):
@@ -72,30 +107,17 @@ def main(argv=None):
             return 0
 
         if args.action == "set-default":
-            design_config.set_default_android_project(args.id)
+            with design_session._session_lock():
+                design_config.set_default_android_project(args.id)
             print("默认 Android 项目已切换为：%s" % args.id)
             return 0
 
         if args.action == "add":
-            project_id = design_config.validate_project_id(args.id)
-            root = Path(args.root).expanduser()
-            if not root.is_absolute() or not root.is_dir():
-                raise ValueError("Android 项目根目录必须是已存在的绝对路径。")
-            root = root.resolve()
-            existing = {item["project_id"]: item for item in design_config.load_android_projects()}
-            if project_id in existing and Path(existing[project_id]["root"]).resolve() != root and not args.replace:
-                raise ValueError("该别名已指向另一个目录；如确实要更改，请显式添加 --replace。")
-            projects = design_config.load_android_projects()
-            roots = [Path(item["root"]).resolve() for item in projects if item["project_id"] != project_id and item["exists"]]
-            if root not in roots:
-                roots.append(root)
-            install_codex._replace_mcp_allowed_roots(_repo_root(), roots, _config_path(), True)
+            project_id = args.id
+            root = change_project(project_id, args.root, replace=args.replace, set_default=args.default, dry_run=args.dry_run)
             if args.dry_run:
                 print("DRY RUN：将登记 %s -> %s。" % (project_id, root))
-                print("DRY RUN：将 MCP 允许列表更新为 %s。" % roots)
                 return 0
-            design_config.register_android_project(project_id, root, set_default=args.default)
-            install_codex._replace_mcp_allowed_roots(_repo_root(), roots, _config_path(), False)
             print("Android 项目登记成功：%s" % project_id)
             print("项目根目录：%s" % root)
             print("图片目录（自动推导）：%s" % (root / "app" / "src" / "main" / "res" / "drawable-xxhdpi"))
@@ -103,22 +125,12 @@ def main(argv=None):
             return 0
 
         if args.action == "remove":
-            project_id = design_config.validate_project_id(args.id)
-            projects = design_config.load_android_projects()
-            existing = next((item for item in projects if item["project_id"] == project_id), None)
-            if existing is None:
-                raise ValueError("未登记 Android 项目：%s" % project_id)
-            if existing["is_default"]:
-                raise ValueError("当前默认项目不能直接删除，请先切换默认项目。")
-            roots = [Path(item["root"]).resolve() for item in projects if item["project_id"] != project_id and item["exists"]]
-            install_codex._replace_mcp_allowed_roots(_repo_root(), roots, _config_path(), True)
+            project_id = args.id
+            root = change_project(project_id, dry_run=args.dry_run)
             if args.dry_run:
-                print("DRY RUN：将移除项目登记 %s -> %s。" % (project_id, existing["root"]))
-                print("DRY RUN：将 MCP 允许列表更新为 %s。" % roots)
+                print("DRY RUN：将移除项目登记及其表单设置：%s -> %s。" % (project_id, root))
                 return 0
-            install_codex._replace_mcp_allowed_roots(_repo_root(), roots, _config_path(), False)
-            design_config.remove_android_project(project_id)
-            print("已移除项目登记并撤销 MCP 路径授权：%s" % project_id)
+            print("已移除项目登记和表单设置，并更新对应的 MCP 路径授权：%s" % project_id)
             print("Android 项目目录和其中的任何文件均未删除。")
             return 0
     except (OSError, RuntimeError, ValueError) as exc:

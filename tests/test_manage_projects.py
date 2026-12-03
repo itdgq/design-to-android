@@ -71,6 +71,43 @@ class ManageProjectsTests(unittest.TestCase):
         self.assertNotIn(str(second.resolve()), config)
         self.assertTrue(second.is_dir())
 
+    def test_project_changes_preserve_independent_grants_and_shared_roots(self):
+        ungranted, shared, new = (self.base / name for name in ("ungranted", "shared", "new"))
+        for root in (ungranted, shared, new):
+            root.mkdir()
+        MANAGER.design_config.register_android_project("ungranted", ungranted, set_default=True)
+        external = self.base / "separately-authorized"
+        MANAGER.install_codex._replace_mcp_allowed_roots(self.repo, [external], self.config, False)
+
+        def grants():
+            config = MANAGER.design_config.parse_codex_toml(self.config.read_text())
+            value = MANAGER.design_config.lanhu_mcp_entry(config, self.repo)["env"]["LANHU_ALLOWED_PROJECT_ROOTS"]
+            return value.split(os.pathsep)
+
+        self.assertEqual(0, MANAGER.main(["add", "--id", "first", "--root", str(shared)]))
+        self.assertEqual([str(external), str(shared.resolve())], grants())
+        MANAGER.design_config.register_android_project("second", shared)
+        self.assertEqual(0, MANAGER.main(["add", "--id", "first", "--root", str(new), "--replace"]))
+        self.assertEqual([str(external), str(shared.resolve()), str(new.resolve())], grants())
+        self.assertEqual(0, MANAGER.main(["remove", "--id", "second"]))
+        self.assertEqual([str(external), str(new.resolve())], grants())
+        self.assertEqual(0, MANAGER.main(["add", "--id", "first", "--root", str(shared), "--replace"]))
+        self.assertEqual([str(external), str(shared.resolve())], grants())
+        self.assertEqual(0, MANAGER.main(["remove", "--id", "first"]))
+        self.assertEqual([str(external)], grants())
+
+    def test_remove_is_read_only_in_preview_and_rolls_back_if_preferences_fail(self):
+        self.assertEqual(0, MANAGER.main(["add", "--id", "default", "--root", str(self.repo)]))
+        self.assertEqual(0, MANAGER.main(["add", "--id", "other", "--root", str(self.home)]))
+        registry = MANAGER.design_config.projects_file()
+        prefs = MANAGER.design_config.preferences_path()
+        prefs.write_text("{invalid")
+        before = {p: p.read_bytes() for p in (self.config, registry, prefs)}
+        self.assertEqual(0, MANAGER.main(["remove", "--id", "other", "--dry-run"]))
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        self.assertEqual(2, MANAGER.main(["remove", "--id", "other"]))
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
     def test_remove_default_project_is_refused(self):
         android = self.base / "android"
         android.mkdir()

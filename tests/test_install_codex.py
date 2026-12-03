@@ -213,6 +213,35 @@ class InstallCodexTests(unittest.TestCase):
             self.assertIn('LANHU_ALLOWED_PROJECT_ROOTS = "/tmp/new-a' + os.pathsep + '/tmp/new-b"', updated)
             self.assertEqual(updated.count("LANHU_ALLOWED_PROJECT_ROOTS"), 1)
 
+    def test_env_subtable_is_updated_in_place_and_dry_run_preserves_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.toml"
+            header = '[mcp_servers.lanhu_design]\r\nargs = [%s]\r\n' % INSTALLER._toml_string(str(root / "providers/lanhu/bridge.py"))
+            original = (header + "[mcp_servers.lanhu_design.env] # keep\r\n"
+                        + "LANHU_ALLOWED_PROJECT_ROOTS = '/old' # selected\r\n"
+                        + 'OTHER = "keep"\r\n[mcp_servers.other]\r\nenabled = true\r\n')
+            config.write_bytes(original.encode())
+            INSTALLER._replace_mcp_allowed_roots(root, [Path("/new")], config, True)
+            self.assertEqual(original.encode(), config.read_bytes())
+            INSTALLER._replace_mcp_allowed_roots(root, [Path("/new")], config, False)
+            self.assertEqual(original.replace("'/old'", '"/new"').encode(), config.read_bytes())
+            INSTALLER._register_mcp(root, "python3", [Path("/more")], config, False)
+            expected = original.replace("'/old'", '"/new' + os.pathsep + '/more"')
+            self.assertEqual(expected.encode(), config.read_bytes())
+
+    def test_invalid_config_is_preserved_on_allowlist_update(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "config.toml"
+            original = ('[mcp_servers.lanhu_design]\nargs = [%s]\nenv = {}\n'
+                        '[mcp_servers.lanhu_design.env]\nOTHER = "duplicate table"\n') % (
+                            INSTALLER._toml_string(str(root / "providers/lanhu/bridge.py")))
+            config.write_text(original, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                INSTALLER._replace_mcp_allowed_roots(root, [Path("/new")], config, False)
+            self.assertEqual(original, config.read_text())
+
     def test_preserves_quoted_mcp_allowlist_when_requested_root_already_exists(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "repo"
@@ -336,6 +365,44 @@ class InstallCodexTests(unittest.TestCase):
             self.assertIn("DRY RUN: would merge requested paths into LANHU_ALLOWED_PROJECT_ROOTS", result)
             self.assertEqual(config.read_text(encoding="utf-8"), original)
             self.assertFalse((home / ".design-to-android" / "projects" / "projects.json").exists())
+
+    def test_installer_updates_only_explicitly_requested_project_authorization(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            codex = base / "codex"
+            codex.mkdir()
+            config = codex / "config.toml"
+            repo = SCRIPT.parents[1]
+            revoked, removed, requested = (base / name for name in ("revoked", "removed", "requested"))
+            for root in (revoked, removed, requested):
+                root.mkdir()
+            external = base / "independently-authorized"
+            original = INSTALLER._mcp_block(repo, "/usr/bin/python3", [external])
+            config.write_text(original, encoding="utf-8")
+            (codex / INSTALLER.DEFAULTS_FILENAME).write_text(
+                "android_project_path=%s\nandroid_project_path_default=true\n" % removed, encoding="utf-8"
+            )
+
+            with mock.patch.object(INSTALLER, "_codex_home", return_value=codex), \
+                    mock.patch.object(INSTALLER, "_install_skills", return_value=[]), \
+                    mock.patch.object(INSTALLER.design_config, "design_home", return_value=base / "design"), \
+                    mock.patch("sys.platform", "darwin"), redirect_stdout(StringIO()):
+                INSTALLER.design_config.register_android_project("revoked", revoked)
+                command = ["install_codex.py", "--skip-webp"]
+                with mock.patch("sys.argv", command):
+                    INSTALLER.main()
+                self.assertEqual(original, config.read_text(encoding="utf-8"))
+                registry = INSTALLER.design_config.load_android_projects()
+                self.assertEqual(["revoked"], [item["project_id"] for item in registry])
+
+                with mock.patch("sys.argv", command + ["--project", "requested=%s" % requested]):
+                    INSTALLER.main()
+                data = INSTALLER.design_config.parse_codex_toml(config.read_text(encoding="utf-8"))
+                value = INSTALLER.design_config.lanhu_mcp_entry(data, repo)["env"]["LANHU_ALLOWED_PROJECT_ROOTS"]
+                self.assertEqual([str(external), str(requested)], value.split(os.pathsep))
 
     def test_installer_cli_entrypoint_runs_main(self):
         import runpy

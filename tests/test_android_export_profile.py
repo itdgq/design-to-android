@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,14 @@ from providers.lanhu import bridge
 
 
 class AndroidExportProfileTests(unittest.TestCase):
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.state = Path(state.name).resolve()
+        env = patch.dict(os.environ, {"DESIGN_TO_ANDROID_HOME": str(self.state)})
+        env.start()
+        self.addCleanup(env.stop)
+
     def bitmap(self, size=(1380, 520)):
         image = Image.new("RGBA", size, (255, 160, 80, 128))
         stream = io.BytesIO()
@@ -142,7 +151,7 @@ class AndroidExportProfileTests(unittest.TestCase):
             with patch.object(bridge, "_design_data", return_value=design):
                 for suffix in ("drawable", "drawable-mdpi", "mipmap-xhdpi", "drawable-nodpi"):
                     with self.subTest(suffix=suffix), self.assertRaises(bridge.BridgeError) as error:
-                        bridge._export_assets("unused", "screen", "app/src/main/res/" + suffix, str(Path(root).resolve()))
+                        bridge._export_assets("unused", "screen", "app/src/main/res/" + suffix, str(Path(root).resolve()), task_session_id="a" * 32)
                     self.assertEqual("android_density_mismatch", error.exception.code)
             self.assertEqual([], list(Path(root).iterdir()))
 
@@ -151,7 +160,7 @@ class AndroidExportProfileTests(unittest.TestCase):
             with self.subTest(webp=webp), tempfile.TemporaryDirectory() as root:
                 design = ({}, {"id": "screen", "name": "页面", "width_px": 750, "height_px": 1624}, {}, [], [self.asset()])
                 with patch.object(bridge, "_design_data", return_value=design):
-                    result = bridge._export_assets("unused", "screen", "images", str(Path(root).resolve()), convert_to_webp=webp, webp_quality=82, asset_names={"card:png": "bg_member_card"})
+                    result = bridge._export_assets("unused", "screen", "images", str(Path(root).resolve()), convert_to_webp=webp, webp_quality=82, asset_names={"card:png": "bg_member_card"}, task_session_id="a" * 32)
                 self.assertEqual("success", result["status"])
                 asset = result["assets"][0]
                 self.assertEqual("webp" if webp else "png", asset["format"])
@@ -159,6 +168,23 @@ class AndroidExportProfileTests(unittest.TestCase):
                 self.assertEqual((1035, 390), (asset["width_px"], asset["height_px"]))
                 self.assertEqual("xxhdpi", result["android_profile"]["density"])
                 self.assertFalse(any(p.name.startswith(".lanhu-") for p in (Path(root) / "images").iterdir()))
+
+    def test_batches_keep_separate_manifests_outside_android_resources(self):
+        with tempfile.TemporaryDirectory() as root:
+            resources = "app/src/main/res/drawable-xxhdpi"
+            design = ({}, {"id": "screen", "name": "页面", "width_px": 375, "height_px": 812}, {}, [], [self.asset((8, 8))])
+            manifests = []
+            with patch.object(bridge, "_design_data", return_value=design):
+                for name in ("ic_first", "ic_second"):
+                    result = bridge._export_assets("unused", "screen", resources, str(Path(root).resolve()),
+                        asset_names={"card:png": name}, task_session_id="a" * 32)
+                    manifests.append(Path(result["manifest"]))
+            self.assertNotEqual(*manifests)
+            self.assertEqual(manifests[0].parent, manifests[1].parent)
+            for path, name in zip(manifests, ("ic_first.png", "ic_second.png")):
+                self.assertIn(self.state / "exports" / ("a" * 32), path.parents)
+                self.assertEqual(name, json.loads(path.read_text())["assets"][0]["file_name"])
+            self.assertEqual(["ic_first.png", "ic_second.png"], sorted(p.name for p in (Path(root) / resources).iterdir()))
 
     def test_export_rejects_missing_invalid_or_conflicting_names(self):
         with tempfile.TemporaryDirectory() as root:
@@ -174,7 +200,7 @@ class AndroidExportProfileTests(unittest.TestCase):
                     ({"card:png": "ic_card", "other:png": "ic_card"}, "asset_name_conflict"),
                 ):
                     with self.subTest(names=names), self.assertRaises(bridge.BridgeError) as error:
-                        bridge._export_assets("unused", "screen", "images", str(Path(root).resolve()), asset_names=names)
+                        bridge._export_assets("unused", "screen", "images", str(Path(root).resolve()), asset_names=names, task_session_id="a" * 32)
                     self.assertEqual(code, error.exception.code)
                     self.assertFalse((Path(root) / "images").exists())
                 output = Path(root) / "images"
@@ -183,7 +209,7 @@ class AndroidExportProfileTests(unittest.TestCase):
                 existing.write_bytes(b"user-owned")
                 with self.assertRaises(bridge.BridgeError) as error:
                     bridge._export_assets("unused", "screen", "images", str(Path(root).resolve()),
-                                          asset_names={"card:png": "ic_card", "other:png": "ic_other"})
+                                          asset_names={"card:png": "ic_card", "other:png": "ic_other"}, task_session_id="a" * 32)
                 self.assertEqual("asset_name_conflict", error.exception.code)
                 self.assertEqual([existing], list(output.iterdir()))
                 self.assertEqual(b"user-owned", existing.read_bytes())

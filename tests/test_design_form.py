@@ -1,4 +1,5 @@
 import json
+from io import StringIO
 import os
 from pathlib import Path
 import tempfile
@@ -246,6 +247,72 @@ class DesignFormTests(unittest.TestCase):
         self.assertFalse(payload["defaults"]["convert_to_webp"])
         self.assertEqual(form.bridge._validate_webp_options({"convert_to_webp": True, "webp_quality": 0}), (True, 0))
 
+    def test_explicit_draft_account_survives_saved_defaults_project_selection_and_submit(self):
+        self.assertEqual("accepted", form.validate_submission(self.content, self.snapshot)["status"])
+        cookie_file = form.design_config.register_lanhu_account("work", "工作账号")
+        draft = form.design_session.create_session()
+        _, implicit = form.prepare_form(draft["session_id"])
+        self.assertEqual("legacy-default", implicit["defaults"]["account_id"])
+
+        reused = form.design_session.create_session(account_id="work", reuse_empty=True)
+        self.assertNotEqual(draft["session_id"], reused["session_id"])
+        self.assertEqual(draft["session_id"], form.design_session.create_session(reuse_empty=True)["session_id"])
+        self.assertEqual(reused["session_id"], form.design_session.create_session(account_id="work", reuse_empty=True)["session_id"])
+        snapshot, payload = form.prepare_form(reused["session_id"])
+        self.assertEqual("work", payload["defaults"]["account_id"])
+        self.assertTrue(payload["cookie_required"])
+        project = payload["projects"][0]
+        self.assertEqual("work", project["values"]["account_id"])
+        self.assertTrue(project["cookie_required"])
+        self.assertEqual("invalid_submission", form.validate_submission(self.content, snapshot)["status"])
+        cookie_file.write_text("fixture")
+        chosen = {**self.content, "account_id": project["values"]["account_id"]}
+        self.assertEqual("accepted", form.validate_submission(chosen, snapshot)["status"])
+        self.assertEqual("work", form.design_session.show_session(reused["session_id"])["account_id"])
+
+    def test_explicit_account_update_on_empty_draft_overrides_last_settings(self):
+        self.assertEqual("accepted", form.validate_submission(self.content, self.snapshot)["status"])
+        form.design_config.register_lanhu_account("work", "工作账号")
+        draft = form.design_session.create_session()
+        form.design_session.update_session(draft["session_id"], {"account_id": "work"})
+        _, payload = form.prepare_form(draft["session_id"])
+        self.assertEqual("work", payload["defaults"]["account_id"])
+
+    def test_project_and_webp_options_on_empty_draft_override_last_project(self):
+        self.assertEqual("accepted", form.validate_submission(self.content, self.snapshot)["status"])
+        other = self.home / "android_b"
+        other.mkdir()
+        form.design_config.register_android_project("android_b", other)
+        draft = form.design_session.create_session(project_id="android_b", convert_to_webp=False, webp_quality=0)
+        _, payload = form.prepare_form(draft["session_id"])
+        defaults = payload["defaults"]
+        self.assertEqual("android_b", defaults["project_id"])
+        self.assertEqual("android_b", defaults["project_name"])
+        self.assertEqual(str(other), defaults["project_root"])
+        self.assertFalse(defaults.get("design_url"))
+        self.assertFalse(defaults.get("requirements_path"))
+        for values in [defaults] + [project["values"] for project in payload["projects"]]:
+            self.assertFalse(values["convert_to_webp"])
+            self.assertEqual(0, values["webp_quality"])
+
+    def test_explicit_webp_default_is_distinct_from_omitting_it_on_cli(self):
+        content = {**self.content, "03_convert_to_webp": False, "04_webp_quality": 37}
+        self.assertEqual("accepted", form.validate_submission(content, self.snapshot)["status"])
+        drafts = []
+        for flags, expected in (([], (False, 37)), (["--convert-to-webp", "true"], (True, 37)),
+                                (["--webp-quality", "100"], (False, 100))):
+            with self.subTest(flags=flags), patch("sys.stdout", new_callable=StringIO) as output:
+                self.assertEqual(0, form.design_session.main(["start", *flags]))
+                session_id = json.loads(output.getvalue())["session_id"]
+                drafts.append((session_id, flags, expected))
+        for session_id, flags, expected in drafts:
+            with self.subTest(reuse=flags), patch("sys.stdout", new_callable=StringIO) as output:
+                self.assertEqual(0, form.design_session.main(["start", "--reuse-empty", *flags]))
+                self.assertEqual(session_id, json.loads(output.getvalue())["session_id"])
+                _, payload = form.prepare_form(session_id)
+                values = payload["defaults"]
+                self.assertEqual(expected, (values["convert_to_webp"], values["webp_quality"]))
+
     def test_cookie_label_state_uses_local_presence_without_reading_cookie(self):
         _, payload = form.prepare_form(self.snapshot["session_id"])
         self.assertFalse(payload["cookie_required"])
@@ -311,6 +378,15 @@ class DesignFormTests(unittest.TestCase):
         self.assertEqual(resumed_a["defaults"]["project_name"], "河马畅听")
         self.assertEqual(resumed_a["defaults"]["group_name"], "河马分组")
         self.assertEqual(resumed_a["defaults"]["requirements_path"], self.content["08_requirements_path"])
+        self.assertEqual("android_b", payload["defaults"]["project_id"])
+        form.design_session.update_session(fresh["session_id"], {"project_id": "android", "webp_quality": 100})
+        reused = form.design_session.create_session(project_id="android", webp_quality=100, reuse_empty=True)
+        self.assertEqual(fresh["session_id"], reused["session_id"])
+        _, updated = form.prepare_form(reused["session_id"])
+        self.assertEqual("河马畅听", updated["defaults"]["project_name"])
+        self.assertEqual(str(self.root), updated["defaults"]["project_root"])
+        self.assertEqual("河马分组", updated["defaults"]["group_name"])
+        self.assertEqual(100, updated["defaults"]["webp_quality"])
 
     def test_manual_project_name_and_field_edits_are_saved_without_renaming_registry(self):
         result = form.validate_submission({**self.content, "project_name": "手动改名", "06_group_name": "手动改组"}, self.snapshot)
@@ -361,6 +437,48 @@ class DesignFormTests(unittest.TestCase):
         self.assertEqual(before, self.config.read_bytes())
         self.assertEqual(len(form.design_config.load_android_projects()), 1)
 
+    def test_form_cli_keeps_single_json_result_after_registering_or_removing_project(self):
+        project = self.home / "new-project"
+        project.mkdir()
+        content = {**self.content, "project_name": "新项目", "01_android_project_root": str(project)}
+        def submit(payload, validate, **kwargs):
+            return validate(content)
+        def remove(payload, validate, on_remove_project, **kwargs):
+            result = on_remove_project("new-project", str(project))
+            self.assertEqual("project_removed", result["status"])
+            return {"status": "cancelled"}
+
+        for action, status in ((submit, "accepted"), (remove, "cancelled")):
+            args = ["design_form.py", "--session-id", self.snapshot["session_id"]]
+            with patch.object(form, "run_window", side_effect=action), patch.object(form.sys, "argv", args):
+                with patch("sys.stdout", new_callable=StringIO) as stdout, patch("sys.stderr", new_callable=StringIO) as stderr:
+                    self.assertEqual(0, form.main())
+            self.assertEqual(status, json.loads(stdout.getvalue())["status"])
+            self.assertIn("allowlist", stderr.getvalue())
+
+    def test_new_project_and_credentials_roll_back_if_session_save_fails(self):
+        project = self.home / "new-project"
+        project.mkdir()
+        (self.home / "legacy-cookie").unlink()
+        content = {**self.content, "project_name": "新项目", "01_android_project_root": str(project),
+                   "account_id": "default", "cookie_input": "session=fixture; user_token=fixture"}
+        registry = form.design_config.projects_file()
+        before = {p: p.read_bytes() for p in (self.config, registry, self.session_file)}
+        save = form.design_session._write_session
+
+        def fail_after_replace(directory, session):
+            save(directory, session)
+            raise OSError("模拟任务落盘失败")
+
+        with patch.object(form.design_session, "_write_session", side_effect=fail_after_replace):
+            result = form.validate_submission(content, self.snapshot)
+        self.assertEqual("invalid_submission", result["status"])
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        self.assertFalse(form.design_config.accounts_file().exists())
+        self.assertFalse(list(form.design_config.design_home().rglob("cookie")))
+        self.assertFalse(form.preferences_path().exists())
+        self.assertEqual("accepted", form.validate_submission(content, self.snapshot)["status"])
+
     def test_remove_saved_project_clears_only_its_settings_and_allowlist(self):
         other = self.home / "haimachangting"
         other.mkdir()
@@ -386,6 +504,33 @@ class DesignFormTests(unittest.TestCase):
         self.assertEqual(form.load_project_profiles()["android"]["project_name"], "项目 A")
         self.assertEqual(form.load_preferences()["project_id"], "android")
         self.assertEqual(form.design_session.show_session(removal_task["session_id"])["stage"], "selecting")
+
+    def test_cli_removal_clears_last_project_and_rejects_its_open_form(self):
+        from scripts import manage_projects
+        self.assertEqual("accepted", form.validate_submission(self.content, self.snapshot)["status"])
+        other = self.home / "other"
+        other.mkdir()
+        (other / "Page.kt").write_text("page")
+        task = form.design_session.create_session()
+        content = {**self.content, "project_name": "其他工程", "01_android_project_root": str(other)}
+        self.assertEqual("accepted", form.validate_submission(content, task)["status"])
+        draft = form.design_session.create_session()
+        opened, payload = form.prepare_form(draft["session_id"])
+        self.assertEqual(str(other), payload["defaults"]["project_root"])
+
+        self.assertEqual(0, manage_projects.main(["remove", "--id", "other"]))
+        self.assertEqual("android", form.load_preferences()["project_id"])
+        self.assertNotIn("other", form.load_project_profiles())
+        self.assertEqual("invalid_submission", form.validate_submission(content, opened)["status"])
+        _, reopened = form.prepare_form(draft["session_id"])
+        self.assertEqual(str(self.root), reopened["defaults"]["project_root"])
+        self.assertEqual(str(self.root), form.configured_allowlist())
+        self.assertEqual("page", (other / "Page.kt").read_text())
+
+        # 旧版命令行可能只移除了登记，仍留下最后一次表单设置。
+        form.design_config._write_json(form.preferences_path(), {"project_id": "other", "project_root": str(other)})
+        _, legacy = form.prepare_form(draft["session_id"])
+        self.assertEqual("", legacy["defaults"]["project_root"])
 
     def test_remove_default_project_keeps_other_project_and_fallback(self):
         other = self.home / "another"
@@ -441,6 +586,28 @@ class DesignFormTests(unittest.TestCase):
         self.assertEqual(deleted["status"], "project_removed")
         self.assertEqual(form.configured_allowlist(), str(self.root))
         self.assertEqual([item["project_id"] for item in form.design_config.load_android_projects()], ["android"])
+
+    def test_shared_root_uses_selected_alias_and_keeps_working_after_window_removal(self):
+        form.design_config.register_android_project("same_root", self.root)
+        snapshot, payload = form.prepare_form(self.snapshot["session_id"])
+        alias = next(item for item in payload["projects"] if item["id"] == "same_root")
+        content = {**self.content, "selected_project_id": alias["values"]["project_id"]}
+        self.assertEqual("invalid_submission", form.validate_submission(self.content, snapshot, preview=True)["status"])
+        preview = form.validate_submission(content, snapshot, preview=True)
+        self.assertEqual("accepted", preview["status"])
+        self.assertEqual("same_root", preview["project_id"])
+
+        removed = form.remove_saved_project("android", str(self.root), snapshot)
+        self.assertEqual("project_removed", removed["status"])
+        stale = {**content, "selected_project_id": "android"}
+        self.assertEqual("invalid_submission", form.validate_submission(stale, snapshot)["status"])
+        manual = form.validate_submission(self.content, snapshot, preview=True)
+        self.assertEqual("accepted", manual["status"])
+        self.assertEqual("same_root", manual["project_id"])
+        result = form.validate_submission(content, snapshot)
+        self.assertEqual("accepted", result["status"])
+        self.assertEqual("same_root", result["project_id"])
+        self.assertEqual(str(self.root), form.configured_allowlist())
 
     def test_registered_project_without_current_authorization_still_visible_to_delete(self):
         other = self.home / "unauthorized"

@@ -21,18 +21,11 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import design_config
+from design_config import preferences_path
 from providers.lanhu import bridge
 from scripts import design_session, import_cookie
 
-DEFAULT_SUBPATH = "/app/src/main/res/drawable-xxhdpi"
-
-
-def preferences_path():
-    home = design_config.design_home()
-    path = home / "form-defaults.json"
-    if home.is_symlink() or path.is_symlink():
-        raise ValueError("表单默认配置路径是符号链接，拒绝读写。")
-    return path
+DEFAULT_SUBPATH = design_config.DEFAULT_IMAGE_SUBPATH
 
 
 def load_preferences():
@@ -64,30 +57,12 @@ def save_preferences(result):
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     with os.fdopen(os.open(str(path.parent / ".form-defaults.lock"), flags, 0o600), "w") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if str(design_config.resolve_android_project(result["project_id"])) != result["project_root"]:
+            raise ValueError("项目登记已变化，请重新选择工程。")
         profiles = load_project_profiles()
         values = clean_preferences(result)
         profiles[result["project_id"]] = values
         design_config._write_json(path, {**values, "project_profiles": profiles})
-
-
-def remove_project_preferences(project_id):
-    """只清理该项目的表单记录；保留其他项目资料和 Android 目录。"""
-    path = preferences_path()
-    if not path.is_file():
-        return
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
-    with os.fdopen(os.open(str(path.parent / ".form-defaults.lock"), flags, 0o600), "w") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        saved = design_config._read_json(path, {})
-        old_profiles = saved.get("project_profiles", {})
-        profiles = dict(old_profiles) if isinstance(old_profiles, dict) else {}
-        profiles.pop(project_id, None)
-        if saved.get("project_id") == project_id:
-            fallback = design_config.default_android_project()
-            current = profiles.get(fallback, {})
-            saved = dict(current) if isinstance(current, dict) else {}
-        saved["project_profiles"] = profiles
-        design_config._write_json(path, saved)
 
 
 def remove_saved_project(project_id, root, snapshot, *, preview=False):
@@ -102,39 +77,14 @@ def remove_saved_project(project_id, root, snapshot, *, preview=False):
             for field in (*design_session.SESSION_FIELDS, "status", "created_at", "updated_at")
         ):
             raise ValueError("当前任务已发生变化，请重新打开配置窗口。")
-        item = next((value for value in design_config.load_android_projects()
-                     if value["project_id"] == project_id), None)
-        if item is None:
-            raise ValueError("项目已被移除，请重新打开配置窗口。")
-        registered_root = str(Path(item["root"]).resolve())
-        if not isinstance(root, str) or str(Path(root).resolve()) != registered_root:
-            raise ValueError("项目根目录与打开窗口时不一致，拒绝删除。")
-        # 删除前先校验授权配置和表单记录，避免部分删除。
-        authorized = design_config.installed_lanhu_mcp_allowlist()
-        preferences_path()
-        load_project_profiles()
-        other_projects = [value for value in design_config.load_android_projects()
-                          if value["project_id"] != project_id]
-        keep_root = any(str(Path(value["root"]).resolve()) == registered_root for value in other_projects)
-        roots = []
-        for value in authorized.split(os.pathsep):
-            if value:
-                canonical = Path(value).resolve()
-                if (keep_root or str(canonical) != registered_root) and canonical not in roots:
-                    roots.append(canonical)
-        from scripts import install_codex
-        config_path = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
-        install_codex._replace_mcp_allowed_roots(ROOT, roots, config_path, True)
-        install_codex._replace_mcp_allowed_roots(ROOT, roots, config_path, False)
-        design_config.remove_android_project(project_id, allow_default=True)
+        if not isinstance(root, str) or not Path(root).is_absolute():
+            raise ValueError("没有有效的项目根目录。")
+        from scripts import manage_projects
+        manage_projects.change_project(project_id, allow_default_removal=True, expected_root=Path(root).resolve())
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         return {"status": "invalid_submission", "errors": ["删除项目配置失败：" + str(exc)]}
-    result = {"status": "project_removed", "project_id": project_id}
-    try:
-        remove_project_preferences(project_id)
-    except (OSError, ValueError):
-        result["warning"] = "项目已从列表移除，但历史表单配置清理失败，请检查本机配置文件。"
-    return result
+    snapshot.get("form_project_roots", {}).pop(project_id, None)
+    return {"status": "project_removed", "project_id": project_id}
 
 
 def output_path(root, subpath):
@@ -155,7 +105,7 @@ def configured_allowlist():
 
 
 def prepare_form(session_id, preview=False):
-    snapshot = design_session.show_session(session_id)
+    snapshot = design_session.show_session(session_id, check_requirements=False)
     if snapshot["status"] != "active":
         raise ValueError("当前任务已结束，不能打开配置窗口。")
     accounts = [{"id": x["account_id"], "label": x["label"], "cookie_configured": x["cookie_configured"]}
@@ -171,24 +121,47 @@ def prepare_form(session_id, preview=False):
         # 已登记但目录或授权失效的项目也必须可见，便于用户点 × 清理。
         projects.append({"id": item["project_id"], "label": item["project_id"] + " — " + root,
                          "root": root, "is_default": item["is_default"]})
+    project_roots = {item["id"]: os.path.realpath(item["root"]) for item in projects}
+    task_root = (snapshot.get("project") or {}).get("root", "")
+    if task_root != project_roots.get(snapshot.get("project_id")):
+        task_root = ""
     saved = load_preferences()
+    if saved.get("project_root") and saved["project_root"] != project_roots.get(saved.get("project_id")):
+        saved = {}
     profiles = load_project_profiles()
     defaults = dict(saved)
+    # 旧会话未区分显式选择与本机默认值，保留其中已记录的账号。
+    task_account = snapshot.get("account_id") if snapshot.get("account_explicit", True) else None
     has_inputs = bool(snapshot.get("design_url") or snapshot.get("requirements_path") or snapshot.get("group_name") or snapshot.get("board_name"))
+    export_options = {} if has_inputs else design_session.explicit_draft_options(snapshot)
+    draft_project = export_options.pop("project_id", None)
     if has_inputs:
         defaults.update({k: snapshot.get(k) for k in design_session.TASK_INPUT_FIELDS})
-        defaults["project_root"] = (snapshot.get("project") or {}).get("root", "")
+        defaults["project_root"] = task_root
         defaults["image_output_subpath"] = snapshot.get("image_output_subpath") or DEFAULT_SUBPATH
         defaults["project_name"] = snapshot.get("project_name") or profiles.get(snapshot["project_id"], {}).get("project_name") or snapshot["project_id"]
+    elif draft_project:
+        profile = profiles.get(draft_project, {})
+        defaults = {
+            "account_id": saved.get("account_id") or snapshot.get("account_id"),
+            "image_output_subpath": DEFAULT_SUBPATH, "convert_to_webp": True, "webp_quality": 100,
+            **profile, "project_id": draft_project, "project_name": profile.get("project_name") or draft_project,
+            "project_root": task_root,
+        }
     elif not saved:
         defaults.update({k: snapshot.get(k) for k in ("account_id", "convert_to_webp", "webp_quality")})
+    defaults.update(export_options)
+    if task_account:
+        if not any(account["id"] == task_account for account in accounts) or first_use:
+            raise ValueError("本任务指定的蓝湖账号已被移除，请先为任务选择已登记账号。")
+        defaults["account_id"] = task_account
     defaults.setdefault("project_root", "")
     defaults.setdefault("image_output_subpath", "")
     defaults.setdefault("project_name", "")
     # 只有唯一选项时才自动选择；多选且旧值无效时使用明确的本机默认值。
     for key, choices, fallback in [
         ("account_id", accounts, design_config.default_lanhu_account()),
-        ("project_id", projects, design_config.default_android_project()),
+        ("project_id", projects, None if draft_project else design_config.default_android_project()),
     ]:
         if defaults.get(key) not in {x["id"] for x in choices}:
             defaults[key] = fallback if fallback in {x["id"] for x in choices} else None
@@ -198,17 +171,26 @@ def prepare_form(session_id, preview=False):
     if selected is None:
         raise ValueError("本机有多个蓝湖账号且没有明确选择，请先确定本任务的账号。")
     for item in projects:
-        values = {"project_name": item["id"], "project_id": item["id"],
+        values = {"project_name": item["id"],
                   "image_output_subpath": DEFAULT_SUBPATH, "design_url": "", "requirements_path": "", "group_name": "", "board_name": "",
                   "convert_to_webp": True, "webp_quality": 100, "account_id": selected["id"],
-                  **profiles.get(item["id"], {}), "project_root": item["root"]}
-        if values.get("account_id") not in {x["id"] for x in accounts}:
+                  **profiles.get(item["id"], {}), **export_options,
+                  "project_id": item["id"], "project_root": item["root"]}
+        if task_account or values.get("account_id") not in {x["id"] for x in accounts}:
             values["account_id"] = selected["id"]
         values["project_name"] = values.get("project_name") or item["id"]
         item["values"] = values
         item["label"] = values["project_name"] + " — " + item["root"]
         item["cookie_required"] = not next(x for x in accounts if x["id"] == values["account_id"])["cookie_configured"]
-    return snapshot, {"accounts": accounts, "projects": projects, "defaults": defaults, "preview": preview,
+    root_notice = {
+        "changed": "项目别名已改指向其他目录。请核对根目录，确认后重新核对所选工程的页面。",
+        "unverified": "旧任务未记录已确认的工程目录。请核对根目录，确认后重新核对页面。",
+        "unavailable": "原项目目录当前不可用。请核对目标工程和根目录。"
+    }.get(snapshot.get("project_root_status"), "")
+    if draft_project and not defaults["project_root"]:
+        root_notice = "草稿指定的工程目录不可用，请在窗口中重新选择目标工程。"
+    snapshot["form_project_roots"] = project_roots
+    return snapshot, {"accounts": accounts, "projects": projects, "defaults": defaults, "preview": preview, "root_notice": root_notice,
                       "cookie_required": not selected["cookie_configured"]}
 
 
@@ -222,6 +204,8 @@ def validate_submission(content, snapshot, *, preview=False):
         return {"status": "invalid_submission", "errors": ["Android 项目：请输入不超过80字的项目名称，或从下拉列表中选择。"]}
     project_name = project_name.strip()
     account_id = content.get("account_id")
+    if snapshot.get("account_explicit", True) and snapshot.get("account_id") and account_id != snapshot["account_id"]:
+        return {"status": "invalid_submission", "errors": ["蓝湖账号与本任务的选择不一致，请重新打开配置窗口。"]}
     accounts = {x["account_id"]: x for x in design_config.load_lanhu_accounts()}
     creating_account = not accounts and account_id == "default"
     if account_id not in accounts and not creating_account:
@@ -244,12 +228,22 @@ def validate_submission(content, snapshot, *, preview=False):
         root = str(path.resolve())
         registered = design_config.load_android_projects()
         matches = [x["project_id"] for x in registered if x["exists"] and str(Path(x["root"]).resolve()) == root]
-        if len(matches) > 1:
-            raise ValueError("该根目录有多个已登记项目，请先整理重复登记。")
-        creating_project = not matches
-        if matches:
-            project_id = matches[0]
+        opened_projects = snapshot.get("form_project_roots", {})
+        selected_project_id = content.get("selected_project_id")
+        if selected_project_id is not None:
+            selected_project_id = design_config.validate_project_id(selected_project_id)
+            if selected_project_id not in matches or opened_projects.get(selected_project_id) != root:
+                raise ValueError("所选项目的登记已变化，请重新打开配置窗口。")
+            project_id = selected_project_id
         else:
+            previous = {key for key, value in opened_projects.items() if value == root}
+            if previous and previous != set(matches):
+                raise ValueError("此目录的项目登记在窗口打开后已变化，请重新打开配置窗口。")
+            if len(matches) > 1:
+                raise ValueError("该根目录有多个已登记项目，请从下拉列表中选择项目。")
+            project_id = matches[0] if matches else None
+        creating_project = project_id is None
+        if creating_project:
             profiles = load_project_profiles()
             if any(profiles.get(item["project_id"], {}).get("project_name", item["project_id"]) == project_name for item in registered):
                 raise ValueError("该项目名称已用于其他根目录，请换一个名称。")
@@ -278,8 +272,8 @@ def validate_submission(content, snapshot, *, preview=False):
         if creating_project:
             from scripts import install_codex
             install_codex._replace_mcp_allowed_roots(
-                ROOT, [Path(item["root"]).resolve() for item in registered if item["exists"]] + [Path(root)],
-                Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml", True)
+                ROOT, [Path(root)],
+                Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml", True, merge=True)
         else:
             bridge._allowed_project_root(root)
     except (OSError, RuntimeError, TypeError, ValueError, bridge.BridgeError) as exc:
@@ -297,26 +291,29 @@ def validate_submission(content, snapshot, *, preview=False):
         updates = {key: result[key] for key in design_session.TASK_INPUT_FIELDS}
         def before_confirm():
             if creating_project:
+                for item in design_config.load_android_projects():
+                    if item["project_id"] == project_id or str(Path(item["root"]).resolve()) == root:
+                        raise ValueError("项目登记已变化，请重新提交以使用最新登记。")
                 from scripts import install_codex
                 config_path = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
-                allowed = design_config.installed_lanhu_mcp_allowlist().split(os.pathsep)
-                roots = [Path(value).resolve() for value in allowed if value]
-                if Path(root) not in roots:
-                    roots.append(Path(root))
-                install_codex._replace_mcp_allowed_roots(ROOT, roots, config_path, False)
+                install_codex._replace_mcp_allowed_roots(ROOT, [Path(root)], config_path, False, merge=True)
                 design_config.register_android_project(project_id, root)
             if cookies:
                 if creating_account:
+                    if design_config.load_lanhu_accounts():
+                        raise ValueError("账号登记已变化，请重新提交以使用最新登记。")
                     import_cookie._save_cookie(cookies, account_id, label="蓝湖账号")
                 else:
                     import_cookie.save_existing_account_cookie(cookies, account_id)
         try:
-            design_session.update_session(snapshot["session_id"], updates,
-                confirm_inputs=True, expected_session=snapshot,
+            confirmed = design_session.update_session(snapshot["session_id"], updates,
+                confirm_inputs=True, expected_session=snapshot, expected_project_root=root,
                 before_confirm=before_confirm if creating_project or cookies else None,
                 creating_account=creating_account, creating_project=creating_project)
         except (OSError, RuntimeError, ValueError) as exc:
             return {"status": "invalid_submission", "errors": [str(exc)]}
+        if confirmed.get("review_pages"):
+            result["review_pages"] = True
         try:
             save_preferences(result)
         except (OSError, ValueError):
