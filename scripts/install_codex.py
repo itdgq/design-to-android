@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import design_config
@@ -78,7 +79,13 @@ def _remove_obsolete_skill_copies(dry_run):
 
     for path in sorted(skills_root.iterdir()):
         name = path.name
-        if name == "design":
+        if name.startswith("design.backup-"):
+            recognize = _is_managed_design_skill
+        elif name == "lanhu" or name.startswith("lanhu.backup-"):
+            recognize = _is_legacy_lanhu_alias
+        elif name == "lanhu-android-design" or name.startswith("lanhu-android-design.backup-"):
+            recognize = _is_legacy_lanhu_skill
+        else:
             continue
 
         if path.is_symlink():
@@ -86,16 +93,7 @@ def _remove_obsolete_skill_copies(dry_run):
         if not path.is_dir():
             raise RuntimeError("Refusing to remove a non-directory at obsolete Skill path: %s" % path)
 
-        if name.startswith("design.backup-"):
-            recognized = _is_managed_design_skill(path)
-        elif name == "lanhu" or name.startswith("lanhu.backup-"):
-            recognized = _is_legacy_lanhu_alias(path)
-        elif name == "lanhu-android-design" or name.startswith("lanhu-android-design.backup-"):
-            recognized = _is_legacy_lanhu_skill(path)
-        else:
-            continue
-
-        if not recognized:
+        if not recognize(path):
             raise RuntimeError("Refusing to remove an unrecognized Skill or backup at %s" % path)
         if dry_run:
             print("DRY RUN: remove obsolete Skill/backup without retaining a copy: %s" % path)
@@ -105,7 +103,7 @@ def _remove_obsolete_skill_copies(dry_run):
 
 
 def _install_skill(repo_root, skill_name, dry_run):
-    source = repo_root / "skills" / skill_name
+    source = (repo_root / "skills" / skill_name).resolve()
     source_skill = source / "SKILL.md"
     source_agents = source / "AGENTS.md"
     if not source_skill.is_file() or not source_agents.is_file():
@@ -117,37 +115,51 @@ def _install_skill(repo_root, skill_name, dry_run):
 
     destination = Path.home() / ".agents" / "skills" / skill_name
     if destination.is_symlink():
-        raise RuntimeError("Refusing to replace a symlink at %s" % destination)
-    if destination.exists():
+        if destination.exists() and destination.samefile(source):
+            print("$%s Skill is already linked: %s -> %s" % (skill_name, destination, source))
+            return destination
+        raise RuntimeError("Refusing to replace a skill link pointing elsewhere: %s -> %s" % (
+            destination, destination.readlink(),
+        ))
+
+    migrating = destination.exists()
+    if migrating:
         if not destination.is_dir():
             raise RuntimeError("Refusing to replace a non-directory at %s" % destination)
+        resolved_destination = destination.resolve()
+        if resolved_destination == source or resolved_destination in source.parents:
+            raise RuntimeError("Refusing to replace the directory containing the skill source: %s" % destination)
         existing_skill = destination / "SKILL.md"
         existing_text = existing_skill.read_text(encoding="utf-8") if existing_skill.is_file() else ""
         managed = "<!-- managed-by: design-to-android -->" in existing_text
         if not managed:
             raise RuntimeError("Refusing to overwrite an unrelated skill at %s" % destination)
 
-        source_files = sorted(path.relative_to(source) for path in source.rglob("*") if path.is_file())
-        destination_files = sorted(path.relative_to(destination) for path in destination.rglob("*") if path.is_file())
-        identical = source_files == destination_files and all(
-            (source / relative).read_bytes() == (destination / relative).read_bytes()
-            for relative in source_files
-        )
-        if identical:
-            print("$%s Skill is already up to date: %s" % (skill_name, destination))
-            return destination
-
-        if dry_run:
-            print("DRY RUN: replace the managed $%s Skill in place without creating a backup: %s" % (skill_name, destination))
-            return destination
-        shutil.rmtree(destination)
-
     if dry_run:
-        print("DRY RUN: install the single $%s Skill at %s" % (skill_name, destination))
+        action = "migrate the managed skill copy to a link" if migrating else "create the skill link"
+        print("DRY RUN: %s: %s -> %s" % (action, destination, source))
         return destination
 
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source, destination)
+    if migrating:
+        # Stage the old copy on the same filesystem so a failed link can be rolled back.
+        staging = Path(tempfile.mkdtemp(prefix=".design-migration-", dir=destination.parent))
+        old_copy = staging / skill_name
+        try:
+            destination.rename(old_copy)
+        except OSError:
+            staging.rmdir()
+            raise
+        try:
+            destination.symlink_to(source, target_is_directory=True)
+        except OSError:
+            if not destination.exists() and not destination.is_symlink():
+                old_copy.rename(destination)
+                staging.rmdir()
+            raise
+        shutil.rmtree(staging)
+    else:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.symlink_to(source, target_is_directory=True)
     return destination
 
 

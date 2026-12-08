@@ -81,11 +81,13 @@ Codex 应按以下步骤安装：
 2. 读取[完整使用手册](docs/CODEX_SETUP_AND_USAGE.md)，预览安装计划，说明本次涉及的本机路径。
 3. 仅询问缺失的项目根目录和账号名称；Cookie 由本机窗口或剪贴板处理，不在聊天中收集。
 4. 用户确认首次安装计划后，从仓库根目录运行 `scripts/install_codex.py`，按已提供信息登记项目。
-5. 检查安装后的 `~/.agents/skills/design` 和精确的 `lanhu_design` MCP 条目，保留其他技能、服务、环境变量和凭据。
+5. 检查 `~/.agents/skills/design` 是否链接到本地仓库的 `skills/design/`，并检查精确的 `lanhu_design` MCP 条目，保留其他技能、服务、环境变量和凭据。
 6. 确认当前对话能发现技能和 MCP 工具。默认不运行测试；需要深度诊断时，由用户明确提出。
 7. 日常 `$design` 使用工具自带的 macOS 配置窗口。点击“确认开始”完成输入与执行确认，不再要求第二条聊天确认。窗口不可用时停止，不通过更改全局权限强制启动。
 
 安装器管理本工具的单一技能与 MCP 条目，并检查 Pillow 11.2.1/WebP 支持。项目目录授权以本次明确指定的目录为准，更新时保留现有允许列表。没有项目登记文件且未指定新项目时，可以迁移已确认的旧版默认项目。依赖安装、授权范围变化、数据迁移或无关配置变更必须先说明并取得相应授权。
+
+从旧版复制式安装升级时，更新源码后运行一次新版安装器，将旧版技能目录迁移为链接。之后在同一个本地仓库拉取更新，下次调用 `$design` 即可读取新版技能和规则。仓库搬迁时按[使用手册](docs/CODEX_SETUP_AND_USAGE.md#71-开发者更新)重新安装链接。
 
 ### 3. 登记 Android 项目
 
@@ -222,7 +224,7 @@ python3 -B providers/lanhu/bridge.py --self-test
 | `~/.design-to-android/exports/` | 按任务、画板和批次保存的切图清单，导出结果返回本机绝对路径 |
 | `~/.design-to-android/sessions/` | 各独立任务的非秘密状态 |
 | `~/.codex/config.toml` | 本机 Codex MCP 配置与允许路径 |
-| `~/.agents/skills/design` | 已安装的技能副本 |
+| `~/.agents/skills/design` | 指向本地仓库 `skills/design/` 的技能目录链接 |
 | `~/.lanhu/cookie` | 旧版 Cookie 兼容位置 |
 
 账号目录和 Cookie 文件使用严格权限。仓库仅包含通用源码、测试、安装程序、技能和公开文档。Cookie、Token、密码、个人路径和认证配置不得写入聊天、文档、规则、问题讨论或日志。

@@ -34,7 +34,7 @@ class InstallCodexTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "repo"
             home = Path(directory) / "home"
-            self._make_skill(root, "design")
+            source = self._make_skill(root, "design")
             skills = home / ".agents" / "skills"
 
             old_alias = skills / "lanhu"
@@ -69,12 +69,15 @@ class InstallCodexTests(unittest.TestCase):
             with mock.patch.object(Path, "home", return_value=home):
                 paths = INSTALLER._install_skills(root, False)
                 self.assertEqual([skills / "design"], paths)
-                self.assertTrue((paths[0] / "SKILL.md").is_file())
+                self.assertTrue(paths[0].is_symlink())
+                self.assertEqual(source.resolve(), paths[0].resolve())
                 self.assertEqual(["design"], sorted(path.name for path in skills.iterdir()))
+                (source / "AGENTS.md").write_text("updated rules\n", encoding="utf-8")
+                self.assertEqual("updated rules\n", (paths[0] / "AGENTS.md").read_text(encoding="utf-8"))
                 self.assertEqual(INSTALLER._install_skills(root, False), paths)
                 self.assertEqual(["design"], sorted(path.name for path in skills.iterdir()))
 
-    def test_replaces_managed_design_in_place_without_backup(self):
+    def test_migrates_managed_copy_to_link_without_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "repo"
             home = Path(directory) / "home"
@@ -86,14 +89,47 @@ class InstallCodexTests(unittest.TestCase):
                 "---\nname: design\n---\n<!-- managed-by: design-to-android -->\n"
                 "# Old Design Skill\nlanhu_design\n",
             )
+            other_skill = destination.parent / "other"
+            other_skill.symlink_to(Path(directory) / "another-skill", target_is_directory=True)
             with mock.patch.object(Path, "home", return_value=home):
-                result = INSTALLER._install_skill(root, "design", False)
-            self.assertEqual(destination, result)
-            self.assertEqual(
-                sorted(path.relative_to(source) for path in source.rglob("*") if path.is_file()),
-                sorted(path.relative_to(destination) for path in destination.rglob("*") if path.is_file()),
-            )
-            self.assertEqual([], list(destination.parent.glob("design.backup-*")))
+                self.assertEqual([destination], INSTALLER._install_skills(root, True))
+                self.assertFalse(destination.is_symlink())
+                self.assertEqual([destination], INSTALLER._install_skills(root, False))
+            self.assertTrue(destination.is_symlink())
+            self.assertEqual(source.resolve(), destination.resolve())
+            self.assertTrue(other_skill.is_symlink())
+            self.assertEqual(["design", "other"], sorted(path.name for path in destination.parent.iterdir()))
+
+    def test_restores_managed_copy_if_link_creation_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            home = Path(directory) / "home"
+            self._make_skill(root, "design")
+            destination = home / ".agents/skills/design"
+            contents = "---\nname: design\n---\n<!-- managed-by: design-to-android -->\nlanhu_design\n"
+            self._make_installed_skill(destination, "design", contents)
+            with mock.patch.object(Path, "home", return_value=home), mock.patch.object(
+                Path, "symlink_to", side_effect=PermissionError("link denied"),
+            ):
+                with self.assertRaises(PermissionError):
+                    INSTALLER._install_skill(root, "design", False)
+            self.assertFalse(destination.is_symlink())
+            self.assertEqual(contents, (destination / "SKILL.md").read_text(encoding="utf-8"))
+            self.assertEqual([destination], list(destination.parent.iterdir()))
+
+    def test_preserves_design_link_pointing_elsewhere(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            home = Path(directory) / "home"
+            self._make_skill(root, "design")
+            destination = home / ".agents/skills/design"
+            old_target = Path(directory) / "missing"
+            destination.parent.mkdir(parents=True)
+            destination.symlink_to(old_target, target_is_directory=True)
+            with mock.patch.object(Path, "home", return_value=home):
+                with self.assertRaisesRegex(RuntimeError, "pointing elsewhere"):
+                    INSTALLER._install_skill(root, "design", False)
+            self.assertEqual(old_target, destination.readlink())
 
     def test_refuses_to_remove_an_unrelated_legacy_skill(self):
         with tempfile.TemporaryDirectory() as directory:
