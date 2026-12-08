@@ -176,7 +176,7 @@ python3 -B scripts/import_cookie.py --remove-account work
 
 ## 默认开发约定
 
-所有项目执行同一份[设计转码专用 AGENTS.md](skills/design/AGENTS.md)。新建/恢复任务、切换 Android 项目时重新读取；目标项目只补充自己的业务命名与实现约定。新 XML 按实际生效的 Android Studio XML Code Style/Arrangement 格式化和重排属性，缺少 dp 值统一按数值升序补入对应模块 `values/dimens.xml`，图片结合业务和当前项目命名后才导出，不使用 `lanhu_` 占位资源名。颜色、字符串、背景资源、常用 View、布局层级、屏幕适配、滚动和动态状态遵守专用规则第 4 节，交付前按第 7 节自行静态核对。
+所有项目执行同一份[设计转码专用 AGENTS.md](skills/design/AGENTS.md)。新建/恢复任务、切换 Android 项目时重新读取；目标项目只补充自己的业务命名与实现约定。新 XML 按实际生效的 Android Studio XML Code Style/Arrangement 格式化和重排属性，小数 dp 缺少同值资源时按统一规则向下复用或取整，缺少整数 dp 资源时按数值升序补入对应模块 `values/dimens.xml`，图片结合业务和当前项目命名后才导出，不使用 `lanhu_` 占位资源名。颜色、字符串、背景资源、常用 View、布局层级、屏幕适配、滚动和动态状态遵守专用规则第 4 节，交付前按第 7 节自行静态核对。
 
 - 默认有切图导出权限，直接执行导出；只有实际被蓝湖拒绝时才提示缺少权限，不增加权限询问。
 - XML 文字只分加粗和普通；字号用 dp，优先复用 `@dimen/dp_xx`；不设置 `lineHeight`、`fontFamily`、额外行距或字距。
