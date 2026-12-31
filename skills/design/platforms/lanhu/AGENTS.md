@@ -1,6 +1,6 @@
 # 蓝湖平台执行规则
 
-每次蓝湖任务完整读取本文件；通用 Android 实现规则见 `skills/design/AGENTS.md`。先使用本机 `lanhu_design` 读取真实设计，不凭截图估算，也不假定存在其他平台适配器。
+每次蓝湖任务完整读取本文件；通用 Android 实现规则见 `skills/design/AGENTS.md`。先使用当前模式下的本机蓝湖桥接服务读取真实设计，不凭截图估算，也不假定存在其他平台适配器。
 
 ## 0. 任务输入与确认
 
@@ -26,12 +26,12 @@
 
 确认后读取[版本、需求文档与增量开发](../../references/version-scope.md)。两种传输均要求 `requirements_path`；依据真实 `sectors` 树核实分组，固化范围并保留完成页面，单页外只补必要导航。
 
-## 2. MCP 连接
+## 2. 桥接服务连接
 
-- 使用本机 `lanhu_design`，由 Codex 配置供桌面、命令行和 IDE 集成共用。
-- 确认服务启用并暴露 `lanhu_list_accounts`、`design_list_android_projects`、`lanhu_auth_status`、`lanhu_inspect_url`、`lanhu_get_screens`、`lanhu_get_annotations`、`lanhu_get_assets`、`lanhu_export_assets`。
-- 服务缺失时按 `docs/CODEX_SETUP_AND_USAGE.md` 完成一次性安装，不凭记忆重建。
-- 不重复创建 MCP 条目，不覆盖无关配置；未经明确授权不改变工具审批策略。
+- Codex 使用本机 `lanhu_design` MCP，由 Codex 配置供桌面、命令行和 IDE 集成共用。普通 ChatGPT 聊天使用 WebCodex 原生插件，不调用 Codex MCP 或启动 Codex 代理。
+- 普通聊天先在已确认 Android 项目的所属 Runner 上通过 `plugin_tool` 的 `list`、`check` 查找与项目绑定的蓝湖 provider（例如海马对应 `lanhu-haimachangting`）。通过 `describe` 获取准确工具 schema 和 binding，再以 `call` 调用；每次按照已观察的 schema 传参。导出必须将准确 Android WebCodex 项目传入 `describe`，使用对应 provider 和返回的绑定；如果当前项目没有对应可用 provider，停止并说明，禁止借用其他项目的 provider 或绕过权限。
+- 确认服务启用并暴露 `lanhu_list_accounts`、`design_list_android_projects`、`lanhu_auth_status`、`lanhu_inspect_url`、`lanhu_get_screens`、`lanhu_get_annotations`、`lanhu_get_assets`、`lanhu_export_assets`。本机列表和工具检查可在表单确认前进行，但认证、远程设计读取和导出必须等到用户确认。
+- Codex 服务缺失时按 `docs/CODEX_SETUP_AND_USAGE.md` 完成一次性安装；WebCodex 服务缺失或失败时先检查已注册 provider、配置与真实入口，不凭记忆重建。不重复创建 MCP 条目，不覆盖无关配置；未经明确授权不改变工具审批策略。
 
 ## 3. 认证与导出权限
 
@@ -44,7 +44,7 @@
 ## 4. 真实画板数据
 
 1. 使用当前任务、账号和设计链接调用 `lanhu_inspect_url` 或 `lanhu_get_screens`。
-2. 所有 MCP 或旧版 WebCodex 远程调用都传同一任务和账号；内部标识不向用户展示。桥接服务独立检查活动已确认任务、账号、设计和项目，不在聊天中处理凭据。
+2. 所有 MCP 或 WebCodex 原生插件远程调用都传同一任务和账号；内部标识不向用户展示。桥接服务独立检查活动已确认任务、账号、设计和项目，不在聊天中处理凭据。
 3. 使用蓝湖返回的准确 `image_id`。完整分页读取 `lanhu_get_annotations`，每页默认 50，`has_more=true` 时按实际返回数量递增 `offset`，直到读完。
 4. 完整分页读取 `lanhu_get_assets`，按 `layer_id` 和 `layer_path` 与图层匹配。
 5. `bounds_px`、`font_size_px`、`line_height_px`、`letter_spacing_px`、边框、圆角和阴影尺寸均为源设计像素；`scale_hint` 仅是启发式提示，不是可靠 dp。
@@ -59,7 +59,7 @@
 - 写 Android 代码前核对模块结构及现有资源约定，按实际项目选择模块和素材目录，不猜路径。
 - 仅导出页面需要的真实素材，默认直接执行；只有实际被拒绝时说明缺少权限。
 - 每批导出前执行通用 AGENTS.md 第 4.3 节业务命名及复用规则；向 `lanhu_export_assets` 传 `asset_names`，以本批 asset_id 为键、已确认的不含扩展名的业务资源名为值，禁止直接使用蓝湖默认图层名或 lanhu_ 兜底名。
-- `lanhu_export_assets` 传当前任务、账号及登记的 `project_id`，不以手填 `project_root` 替代。
+- `lanhu_export_assets` 传当前任务及账号；Codex MCP 另传登记的 `project_id`，WebCodex 原生插件使用准确 Android 项目及 provider 的绑定，不额外传其 schema 未声明的 `project_id`。不以手填 `project_root` 替代。
 - `save_dir` 为项目内相对目录，默认 `app/src/main/res/drawable-xxhdpi`，使用已接受表单派生的准确路径。
 - 导出不越出所选项目；桥接服务独立检查项目登记、允许列表和路径归属。
 

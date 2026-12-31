@@ -1904,7 +1904,7 @@ WEBP_QUALITY_PROP = {
     "title": "WebP 质量（%）",
     "minimum": 0,
     "maximum": 100,
-    "description": "WebP 质量范围 0–100。省略时使用任务已确认的质量，传入时须与其一致。",
+    "description": "WebP 质量范围 0–100，新任务默认 100。省略时使用任务已确认的质量，传入时须与其一致。",
 }
 _EXPORT_ASSET_PROPERTIES = {
     "url": URL_PROP,
@@ -1967,6 +1967,32 @@ _MCP_TOOLS = [_with_task_session_gate(tool) for tool in _COMMON_TOOLS] + [
 ]
 _PLUGIN_TOOLS = [_with_task_session_gate(tool) for tool in _COMMON_TOOLS] + [
     _with_task_session_gate(_tool("lanhu_export_assets", "Export Lanhu assets", "导出前必须传入已确认任务的 task_session_id 和 account_id；Bridge 会验证活动任务的确认阶段、设计稿和当前 WebCodex 项目根目录与会话一致。每次必须选择是否转换为 WebP（默认勾选，用户可取消）；勾选后按 0–100 的质量百分比输出 WebP（默认 100），转换成功后删除原格式文件，转换失败保留原图。save_dir 必须是已确认 Android 项目根目录内的相对路径。", _EXPORT_ASSET_PROPERTIES, ["url", "image_id", "save_dir", "convert_to_webp", "asset_names"], False)),
+]
+
+
+def _native_plugin_schema(schema):
+    """Project the MCP schema onto WebCodex's bounded Native Plugin profile.
+
+    The bridge still validates session IDs, asset names, and all export inputs
+    in the shared dispatch path; this only changes the advertised native schema.
+    """
+    result = {
+        key: value for key, value in schema.items()
+        if key not in ("pattern", "default", "minimum", "maximum")
+    }
+    if isinstance(result.get("properties"), dict):
+        result["properties"] = {key: _native_plugin_schema(value) for key, value in result["properties"].items()}
+    if isinstance(result.get("items"), dict):
+        result["items"] = _native_plugin_schema(result["items"])
+    if isinstance(result.get("additionalProperties"), dict):
+        # The native profile accepts only a boolean here; the bridge checks every map value.
+        result["additionalProperties"] = True
+    return result
+
+
+_PLUGIN_TOOLS = [
+    {**tool, "inputSchema": _native_plugin_schema(tool["inputSchema"])}
+    for tool in _PLUGIN_TOOLS
 ]
 
 

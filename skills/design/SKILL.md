@@ -11,7 +11,7 @@ description: 用户调用 $design，或要求检查、安装、更新、修复�
 
 ## 1. 唯一入口与两种模式
 
-`$design` 是唯一入口，不创建其他技能别名，当前只支持蓝湖。
+`$design` 是唯一入口，不创建其他技能别名，当前只支持蓝湖。Codex 中按原技能调用；普通 ChatGPT 聊天中把用户消息开头的 `$design` 识别为同一技能的显式调用，由当前聊天模型直接通过已连接的 WebCodex 加载 `design` 技能并执行，不启动 Codex、Work 或其他代理。
 
 - **环境管理**：诊断、安装、更新、修复、登记、切换或移除账号和项目，查看本机配置。
 - **设计开发**：创建或恢复任务，读取蓝湖画板，导出真实素材，实现 Android 页面。开发中的账号或项目切换仅影响当前任务；只有明确要求改变永久默认值才属于环境管理。
@@ -31,9 +31,9 @@ description: 用户调用 $design，或要求检查、安装、更新、修复�
 
 ## 2. 定位工具源码
 
-1. 设置了 `CODEX_HOME` 时读取 `$CODEX_HOME/config.toml`，否则读取 `~/.codex/config.toml` 中的 `[mcp_servers.lanhu_design]`；以 `cwd` 为源码根目录，不从 Android 项目或任意当前目录推测。
-2. 缺少 MCP 条目时询问克隆的 `design-to-android` 绝对路径，不猜测。
-3. 在工具根目录用 `python3 -B` 运行脚本，不回显 Cookie，不把凭据文件读入聊天。
+1. Codex 中设置了 `CODEX_HOME` 时读取 `$CODEX_HOME/config.toml`，否则读取 `~/.codex/config.toml` 中的 `[mcp_servers.lanhu_design]`；以 `cwd` 为源码根目录，不从 Android 项目或任意当前目录推测。
+2. 普通 ChatGPT 聊天中先确认当前 WebCodex 项目和 Runner；通过工具清单定位已经注册的 `design-to-android` 工具项目，核对它的实际根目录及 `skills/design/SKILL.md`、`scripts/design_form.py`、`providers/lanhu/bridge.py`。多个候选时依据实际配置及可读路径核实，禁止新建重复项目或使用已失效路径。缺少实际可用工具源码时说明阻塞，不猜测路径。
+3. 在已核实的工具根目录用 `python3 -B` 运行脚本；普通聊天通过 WebCodex 对工具项目执行，Android 业务操作使用确认的 Android 项目。若当前聊天已经明确指定 Android 项目，恢复任务时只考虑该项目的活动任务，新建或复用空白草稿时明确传入与该根目录对应的 `--project-id`，不得沿用其他项目的活动任务或永久默认值。不回显 Cookie，不把凭据文件读入聊天。
 
 ## 3. 环境管理
 

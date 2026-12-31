@@ -371,6 +371,25 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("lanhu_export_assets", names)
         self.assertNotIn("design_collect_task_inputs", names)
 
+    def test_native_schema_preserves_required_fields_without_unsupported_keywords(self):
+        native = {tool["name"]: tool["inputSchema"] for tool in bridge._PLUGIN_TOOLS}
+        mcp = {tool["name"]: tool["inputSchema"] for tool in bridge._MCP_TOOLS}
+        auth = native["lanhu_auth_status"]
+        self.assertIn("task_session_id", auth["required"])
+        self.assertIn("account_id", auth["required"])
+        self.assertNotIn("pattern", auth["properties"]["task_session_id"])
+        self.assertEqual(auth["properties"]["task_session_id"]["minLength"], 32)
+        self.assertIn("pattern", mcp["lanhu_auth_status"]["properties"]["task_session_id"])
+        export = native["lanhu_export_assets"]
+        self.assertIn("asset_names", export["required"])
+        self.assertIs(export["properties"]["asset_names"]["additionalProperties"], True)
+        self.assertIsInstance(mcp["lanhu_export_assets"]["properties"]["asset_names"]["additionalProperties"], dict)
+        self.assertNotIn("default", export["properties"]["confirm_export_permission"])
+        self.assertNotIn("minimum", export["properties"]["webp_quality"])
+        self.assertNotIn("maximum", export["properties"]["webp_quality"])
+        self.assertEqual(mcp["lanhu_export_assets"]["properties"]["webp_quality"]["maximum"], 100)
+        self.assertFalse(export["additionalProperties"])
+
     def test_export_does_not_require_permission_confirmation(self):
         with patch.object(bridge, "_require_confirmed_task_session", return_value={}):
             with self.assertRaises(bridge.BridgeError) as caught:
